@@ -1,0 +1,57 @@
+# TODO
+
+Status as of 2026-12-04. Items are roughly in priority order within each section.
+
+## Needs someone at the robot
+
+- [ ] **Capture an app map edit** (blocks map editing below). In the 360 app, rename a room to "Test" and back; optionally add a no-go zone and delete it. The proxy records the traffic; we then extract the room/zone write command(s).
+- [ ] **Real fault test.** Mid-clean, lift the robot or jam the main brush. Confirm `binary_sensor.*_problem` turns on with the right message, and record whether `errorState` carries negative (`-2201`) or positive (`2201`) codes on the S8. Then drop the unused sign from `bridge/error_codes.json`.
+- [ ] **Room cleaning.** Test `21023` (select rooms) + `21005 {"mode":"smartArea"}` / `areaClean` on the S8.
+- [ ] **Zone cleaning.** Test `21032` (draw-a-rectangle clean).
+- [ ] **Settings.** Suction (`21022`, S8 enum unknown), water level, LED, volume, carpet boost, etc. (`21024`). Only `setAutoBoost` has been exercised so far.
+- [ ] **Spot / edge clean**, find-robot, reboot.
+
+## Map editing
+
+- [ ] Decode the room/zone write format from the app capture above.
+- [ ] Bridge API: rename room, split/merge rooms, edit room outline, add/remove no-go zone, virtual wall, mop-only zone. Snapshot the map (story file + 20002 data) before every write; one-click undo.
+- [ ] Home Assistant UI: a map panel/card to draw and edit rooms and zones (in the app's orientation). Evaluate an existing vacuum map card vs. a small custom panel.
+- [ ] Per-room settings (suction, water, passes) if the S8 supports them.
+
+## Home Assistant integration
+
+- [ ] **`vacuum` entity**: start, pause, resume, return to dock, using the tested commands (`21005 totalClean`, `21017 pause/continue`, `21012 start`). The bridge currently blocks all robot commands except map restore, so this needs a controlled command endpoint.
+- [ ] Room/zone clean services once tested.
+- [ ] Settings as `select`/`switch`/`number` entities once tested.
+- [ ] Consumable reset buttons (local baseline today).
+- [ ] Cleaning-history sensor/attributes; verify today's test runs were recorded correctly.
+- [ ] Rename leftover entity IDs (`*_active_map`, `*_saved_floor_count`) to match "multi-story map" naming.
+
+## Reliability
+
+- [ ] **Local control after reboot.** After a reboot the S8 sometimes uses a TLS push endpoint (port 443) that the proxy now passes through untouched, so the robot stays online but local commands can't reach it until it falls back to the plain port-80 channel (today that took a power cycle). Options: terminate that TLS channel in the proxy, or steer `/list/get` so the robot only ever gets port-80 endpoints.
+- [ ] **Start/dock latency.** Start and dock take 30–70 s; pause is near-instant. Timestamp proxy forward vs. robot ack to confirm it's robot-side.
+- [ ] **Health-based fail-open.** If the proxy dies while proxy-host is up, the robot loses cloud. pfSense gateway-down skip only covers proxy-host being unreachable. Add a health check that drops the policy route (or a watchdog that restarts / bypasses).
+- [ ] Long-run soak: cloud socket reconnects, push-key rotation on robot reboot, mitmweb flow memory growth.
+- [ ] Stop retaining full mitmweb flows in production (memory + sensitive data); keep only what the handlers need.
+
+## Cloud independence
+
+- [ ] Consumable reset on the robot itself (`/clean/dev/resetmaterial`; valid `material` values unknown, needs app capture).
+- [ ] Map files: the proxy already captures/serves story files locally; confirm nothing else in the map flow needs 360's storage.
+- [ ] Replace cloud registration (`/clean/dev/register`, push key, `/list/get`) with a local implementation so the robot works with no Internet.
+- [ ] Decide on cloud fallback behaviour once fully local (user wants the app to keep working when local fails).
+
+## Packaging / release
+
+- [ ] Home Assistant add-on running the proxy + bridge inside HAOS (on hold per user). Move the pfSense policy route target from proxy-host to the HA host.
+- [ ] HACS-installable custom integration (`custom_components/s8_local`), config flow from the UI instead of YAML.
+- [ ] Upstream or vendor the cn360-proxy patch set (`proxy-patches/`).
+- [ ] CI: run `bridge` unit tests.
+- [ ] Publish to GitHub (all commits are local only; re-check for private data before pushing).
+
+## Known caveats
+
+- Error-code meanings come from 360's shared app table (`errorInfo_us.json`), not an S8-specific source.
+- Cleaning history starts from when the bridge began running; old cloud history is not imported (by choice).
+- The 360 app's "in use" map label can lag after a local map restore.

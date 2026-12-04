@@ -1,11 +1,13 @@
 # TODO
 
-Status as of 2026-12-04 (end of day). Items are roughly in priority order within each section.
+Status as of 2026-12-04 (evening). Items are roughly in priority order within each section.
 
 ## Needs someone at the robot
 
 - [ ] **Capture an app map edit** (blocks map editing below). In the 360 app, rename a room to "Test" and back; optionally add a no-go zone and delete it. The proxy records the traffic; we then extract the room/zone write command(s).
-- [ ] **Remote wake.** Let the robot go dormant off the charger, then do something in the app. If the app wakes it, capture that command and send it before commands to a sleeping robot.
+- [x] **Remote wake.** No dedicated wake command exists. While dormant the robot answers reads (schedule, Wi-Fi) and pause, ignores settings, and is woken by start (~19-30 s) or dock (also queues a return-to-dock). Start/dock now pass through while asleep; settings/schedule writes either fail fast or, with `switch.*_auto_wake` on, wake it with start then pause first (live-tested: 30.5 s, setting accepted).
+- [ ] **Auto-wake movement.** Confirm how far the robot moves during the ~2 s between waking and the pause; if it's noticeable, try sending pause earlier (as soon as the start ack arrives) or test whether dock-then-stop wakes it with less movement.
+- [ ] Test a schedule write (`21001`) while dormant; if the robot accepts it, drop the auto-wake requirement for schedule changes.
 - [ ] **Real fault test.** Mid-clean, lift the robot or jam the main brush. Confirm `binary_sensor.*_problem` turns on with the right message, and record whether `errorState` carries negative (`-2201`) or positive (`2201`) codes on the S8. Then drop the unused sign from `bridge/error_codes.json`.
 - [ ] **Verify the built-but-hidden commands** (enable with `S8_ENABLE_UNVERIFIED=true` on the bridge, test each, then mark `verified_on_s8=True` in `bridge/s8_commands.py`):
   - [ ] Room cleaning (`21005 areaClean` via HA segments / `vacuum.clean_area`). The app also uses a `21023` + `21005 appointClean` composite (`30000`); fall back to that if `areaClean` is ignored.
@@ -55,7 +57,7 @@ Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map ca
 - [ ] Home Assistant add-on running the proxy + bridge inside HAOS (on hold). Move the pfSense policy route target from proxy-host to the HA host.
 - [ ] HACS-installable custom integration (`custom_components/s8_local`), config flow from the UI instead of YAML.
 - [ ] Upstream or vendor the cn360-proxy patch set (`proxy-patches/`).
-- [ ] CI: run `bridge` unit tests (26 tests today).
+- [ ] CI: run `bridge` unit tests (27 tests today).
 - [ ] Publish to GitHub (all commits are local only; re-check for private data before pushing).
 
 ## Known caveats
@@ -63,5 +65,5 @@ Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map ca
 - Error-code meanings come from 360's shared app table (`errorInfo_us.json`), not an S8-specific source.
 - Cleaning history starts from when the bridge began running; old cloud history is not imported (by choice).
 - The 360 app's "in use" map label can lag after a local map restore.
-- The robot ignores remote commands while asleep (off the charger); it must be woken by a button press or docking.
+- While asleep (idle off the charger) the robot ignores settings; start/dock wake it. Auto-wake (off by default) wakes it with start then pause, so it may move briefly.
 - Schedule weekday numbering assumes 0 = Sunday (matches the app's "every day" lists; not yet confirmed with a single-day schedule).

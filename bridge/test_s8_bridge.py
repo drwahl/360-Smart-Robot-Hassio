@@ -115,18 +115,56 @@ class BridgeTests(unittest.TestCase):
         b.ENABLE_COMMANDS = True
         b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
         t0 = _t.monotonic()
-        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.send_command('action', 'start', {})
-        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.robot_request('21002', {})
-        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.change_schedule('delete', 0)
+        # Settings and schedule writes fail fast without auto-wake
+        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.send_command('setting', 'auto_boost', {'value': False})
+        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.robot_request('21001', {})
         write_story(OLD)
         with self.assertRaisesRegex(ValueError, 'asleep'): b.restore_story(OLD)
         self.assertLess(_t.monotonic() - t0, 1)  # no 45 s timeouts
+        # start/dock wake the robot themselves; pause is harmless: all pass through
+        for action, info in (('start', '21005'), ('dock', '21012'), ('pause', '21017')):
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', action, {}))
+            self.assertEqual(json.loads(raw)['infoType'], info)
         # Sleep notice is informational, not a problem alert.
         import s8_local
         s8_local.load_code_table(Path(__file__).with_name('error_codes.json'))
         self.assertEqual(s8_local.describe_code('notice', 6203)[0], 'sleep')
         b.STATE.update_status({'mode': 'idle', 'cleanId': NEW})
         self.assertFalse(b.robot_asleep())
+        b.ENABLE_COMMANDS = False
+
+    def test_auto_wake_sequence(self):
+        """auto_wake: start, wait for wake, pause, then the real command."""
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.ENABLE_COMMANDS = True
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
+        sent = []
+        orig = b._raw_send
+
+        def fake_send(info, data):
+            sent.append(info)
+            if info == '21005':  # robot wakes ~a moment after start
+                threading.Timer(0.3, lambda: b.STATE.update_status({'mode': 'sweep', 'cleanId': NEW})).start()
+            if info == '21017':
+                threading.Timer(0.2, lambda: b.STATE.update_status({'mode': 'pause', 'cleanId': NEW})).start()
+        b._raw_send = fake_send
+        try:
+            r = b.send_command('setting', 'auto_boost', {'value': False, 'auto_wake': True})
+        finally:
+            b._raw_send = orig
+        self.assertEqual(sent, ['21005', '21017', '21024'])
+        self.assertGreater(r['woke_robot_s'], 0)
+        # failed wake -> clear error, real command never sent
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
+        sent.clear(); b._raw_send = lambda i, d: sent.append(i)
+        old_timeout = b.WAKE_TIMEOUT; b.WAKE_TIMEOUT = 1
+        try:
+            with self.assertRaisesRegex(b.RobotAsleep, 'auto-wake failed'):
+                b.send_command('setting', 'auto_boost', {'value': False, 'auto_wake': True})
+        finally:
+            b._raw_send = orig; b.WAKE_TIMEOUT = old_timeout
+        self.assertEqual(sent, ['21005'])
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW})
         b.ENABLE_COMMANDS = False
 
     def test_alert_long_poll(self):

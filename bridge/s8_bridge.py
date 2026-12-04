@@ -76,22 +76,67 @@ ENABLE_UNVERIFIED = os.environ.get('S8_ENABLE_UNVERIFIED', '').lower() == 'true'
 LAST_COMMAND: dict = {}
 
 
-# The S8 goes "dormant" (notice 6203) when idle off the charger. It keeps reporting
-# status but ignores commands until woken by a button press. Fail fast instead of timing out.
+# The S8 goes "dormant" (notice 6203) when idle off the charger. Observed on the S8:
+#  - it stays connected and still answers reads (21002 schedule, 21019 wifi) and pause
+#  - start (21005) and dock (21012) wake it (~19 s), then it acts on them
+#  - settings (21024) are ignored while dormant
+# So: wake-capable commands pass through; reads pass through; everything else either
+# fails fast, or (auto_wake) wakes the robot with start -> pause first.
 ASLEEP_MODES = {'dormant', 'sleep'}
-ASLEEP_MESSAGE = ('robot is asleep (it sleeps when idle off the charger); press any button on it '
-                  'or put it on the dock, then try again')
+ASLEEP_MESSAGE = ('robot is asleep (it sleeps when idle off the charger); press any button on it, '
+                  'put it on the dock, or enable auto-wake, then try again')
+WAKES_ROBOT = {'21005', '21012'}           # start, dock: wake the robot themselves
+WORKS_ASLEEP = {'21002', '21019', '21017'}  # schedule read, wifi info, pause
+WAKE_TIMEOUT = 60
+WAKE_LOCK = threading.Lock()
 
 
 def robot_asleep():
     return STATE.get_state('status').get('mode') in ASLEEP_MODES
 
 
+def _raw_send(info_type, data):
+    with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
+        sock.sendall(json.dumps({'infoType': info_type, 'data': data}).encode())
+
+
+def wake_robot():
+    """Wake a dormant robot: start (wakes it, ~19 s) then immediately pause. The robot may
+    move briefly. Returns seconds taken; raises RobotAsleep if it does not wake in time."""
+    if not robot_asleep(): return 0.0
+    with WAKE_LOCK:
+        if not robot_asleep(): return 0.0  # another request woke it while we waited
+        t0 = time.time()
+        log.warning('auto-wake: robot dormant, sending start then pause')
+        _raw_send('21005', {'mode': 'totalClean'})
+        deadline = t0 + WAKE_TIMEOUT
+        while time.time() < deadline and robot_asleep():
+            time.sleep(0.5)
+        if robot_asleep():
+            raise RobotAsleep('auto-wake failed: robot did not wake within '
+                              f'{WAKE_TIMEOUT}s; press a button on it')
+        _raw_send('21017', {'cmd': 'pause'})
+        # Let the pause land and the status settle before the real command.
+        settle = time.time() + 15
+        while time.time() < settle and STATE.get_state('status').get('mode') not in ('pause', 'idle'):
+            time.sleep(0.5)
+        took = time.time() - t0
+        log.warning('auto-wake: robot awake after %.1fs (mode %s)', took, STATE.get_state('status').get('mode'))
+        return took
+
+
+def ensure_awake(info_type, auto_wake):
+    """Gate one command on the robot's sleep state."""
+    if not robot_asleep() or info_type in WAKES_ROBOT or info_type in WORKS_ASLEEP:
+        return 0.0
+    if not auto_wake: raise RobotAsleep(ASLEEP_MESSAGE)
+    return wake_robot()
+
+
 def send_command(kind, name, body):
     """kind: 'action' or 'setting'. Returns what was sent. Raises ValueError/PermissionError."""
     import s8_commands as sc
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
-    if robot_asleep(): raise RobotAsleep(ASLEEP_MESSAGE)
     if kind == 'action':
         if name not in sc.ACTIONS: raise ValueError('unknown action')
         cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'))
@@ -105,17 +150,18 @@ def send_command(kind, name, body):
         raise PermissionError(f'{name} has not been verified on the S8 (set S8_ENABLE_UNVERIFIED=true to try it)')
     if not STATE.current.get('link', {}).get('robot_connected'):
         raise ValueError('robot is not connected to the local proxy')
-    with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
-        sock.sendall(json.dumps({'infoType': cmd.infoType, 'data': cmd.data}).encode())
+    woke = ensure_awake(cmd.infoType, bool(body.get('auto_wake')))
+    _raw_send(cmd.infoType, cmd.data)
     LAST_COMMAND.clear()
     LAST_COMMAND.update(kind=kind, name=name, infoType=cmd.infoType, data=cmd.data,
-                        verified=cmd.verified_on_s8, at=time.time())
+                        verified=cmd.verified_on_s8, at=time.time(), woke_robot_s=round(woke, 1) or None)
     log.warning('robot command sent: %s %s %s', kind, name, cmd.data)
     return dict(LAST_COMMAND)
 
 
 def restore_story(clean_id):
-    """Send the same changeMap (21025) the app sends, pointing at the proxy-served copy."""
+    """Send the same changeMap (21025) the app sends, pointing at the proxy-served copy.
+    Requires the robot on the dock, where it never goes dormant, so auto-wake does not apply."""
     info = story_files().get(clean_id)
     if not info: raise ValueError('no captured map file for that story; switch to it once in the app first')
     status = STATE.get_state('status')
@@ -168,11 +214,11 @@ def _resolve_reply(msg):
             REPLY_COND.notify_all()
 
 
-def robot_request(info_type, data, timeout=45):
+def robot_request(info_type, data, timeout=45, auto_wake=False):
     """Send a command and wait for the robot's matching /clean/cmd/response."""
     if not STATE.current.get('link', {}).get('robot_connected'):
         raise ValueError('robot is not connected to the local proxy')
-    if robot_asleep(): raise RobotAsleep(ASLEEP_MESSAGE)
+    ensure_awake(info_type, auto_wake)
     with REPLY_LOCK:
         sent_at = time.time()
         with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
@@ -180,7 +226,8 @@ def robot_request(info_type, data, timeout=45):
         with REPLY_COND:
             ok = REPLY_COND.wait_for(lambda: REPLIES.get(info_type, (0,))[0] >= sent_at, timeout=timeout)
             if not ok:
-                if robot_asleep(): raise RobotAsleep(ASLEEP_MESSAGE)  # fell asleep mid-request
+                if robot_asleep() and info_type not in WORKS_ASLEEP:
+                    raise RobotAsleep(ASLEEP_MESSAGE)  # fell asleep mid-request
                 raise TimeoutError(f'robot did not answer {info_type} within {timeout}s')
             result = REPLIES[info_type][1] or {}
     if result.get('message') not in (None, 'ok'):
@@ -198,15 +245,16 @@ def read_schedule():
     return data
 
 
-def change_schedule(op, index=None, body=None):
-    """Read-modify-write the robot's full schedule list, then read it back to confirm."""
+def change_schedule(op, index=None, body=None, auto_wake=False):
+    """Read-modify-write the robot's full schedule list, then read it back to confirm.
+    Reads work while dormant; the 21001 write is untested while dormant, so it is gated."""
     import s8_schedule as ss
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     with SCHEDULE_WRITE_LOCK:
         current = read_schedule()
         value = ss.apply(current, op, index, body)
         log.warning('schedule %s index=%s body=%s', op, index, body)
-        robot_request('21001', ss.write_payload(current, value))
+        robot_request('21001', ss.write_payload(current, value), auto_wake=auto_wake)
         after = read_schedule()
         if len(after['value']) != len(value):
             raise ValueError('robot schedule did not change as expected; re-read shows '
@@ -391,6 +439,8 @@ class API(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path.startswith('/api/command/') or path.startswith('/api/setting/'):
+            return self._command(path)
         if path.startswith('/api/schedule/'):  # blocks on robot round-trips: no LOCK
             if not self.auth(): return self.reply(401,{'error':'unauthorized'})
             parts = path.split('/')[3:]  # add | <index>/update | <index>/delete | dnd
@@ -398,10 +448,11 @@ class API(BaseHTTPRequestHandler):
                 n=min(int(self.headers.get('Content-Length',0) or 0),4096)
                 body=json.loads(self.rfile.read(n) or b'{}') if n else {}
                 if not isinstance(body,dict): raise ValueError('body must be an object')
-                if parts == ['add']: return self.reply(200,change_schedule('add',body=body))
-                if parts == ['dnd']: return self.reply(200,change_schedule('set_dnd',body=body))
+                wake = bool(body.pop('auto_wake', False))
+                if parts == ['add']: return self.reply(200,change_schedule('add',body=body,auto_wake=wake))
+                if parts == ['dnd']: return self.reply(200,change_schedule('set_dnd',body=body,auto_wake=wake))
                 if len(parts) == 2 and parts[0].isdigit() and parts[1] in ('update','delete'):
-                    return self.reply(200,change_schedule(parts[1],int(parts[0]),body))
+                    return self.reply(200,change_schedule(parts[1],int(parts[0]),body,auto_wake=wake))
                 return self.reply(404,{'error':'not found'})
             except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
             except PermissionError as e: return self.reply(403,{'error':str(e)})
@@ -410,21 +461,24 @@ class API(BaseHTTPRequestHandler):
         with LOCK:
             return self._post_locked()
 
+    def _command(self, path):
+        """Robot command/setting. Not under LOCK: auto-wake can block ~75 s."""
+        if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+        kind='action' if path.startswith('/api/command/') else 'setting'
+        name=path.rsplit('/',1)[1]
+        try:
+            n=min(int(self.headers.get('Content-Length',0) or 0),4096)
+            body=json.loads(self.rfile.read(n) or b'{}') if n else {}
+            if not isinstance(body,dict): raise ValueError('body must be an object')
+            return self.reply(202,send_command(kind,name,body))
+        except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
+        except PermissionError as e: return self.reply(403,{'error':str(e)})
+        except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
+        except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})
+
     def _post_locked(self):
         if not self.auth(): return self.reply(401,{'error':'unauthorized'})
         path=urlsplit(self.path).path
-        if path.startswith('/api/command/') or path.startswith('/api/setting/'):
-            kind='action' if path.startswith('/api/command/') else 'setting'
-            name=path.rsplit('/',1)[1]
-            try:
-                n=min(int(self.headers.get('Content-Length',0) or 0),4096)
-                body=json.loads(self.rfile.read(n) or b'{}') if n else {}
-                if not isinstance(body,dict): raise ValueError('body must be an object')
-                return self.reply(202,send_command(kind,name,body))
-            except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
-            except PermissionError as e: return self.reply(403,{'error':str(e)})
-            except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
-            except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})
         if path.startswith('/api/stories/') and path.endswith('/name'):
             cid=path[len('/api/stories/'):-len('/name')]
             try:

@@ -15,6 +15,7 @@ from datetime import timedelta
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
+CONF_AUTO_WAKE = 'auto_wake'
 PLATFORMS = ['sensor','camera','select','binary_sensor','vacuum','switch','number','button']
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({vol.Required(CONF_HOST): cv.string, vol.Required(CONF_TOKEN): cv.string})
@@ -22,16 +23,21 @@ CONFIG_SCHEMA = vol.Schema({
 _LOGGER=logging.getLogger(__name__)
 
 class S8Coordinator(DataUpdateCoordinator):
-    def __init__(self,hass,host,token):
+    def __init__(self,hass,host,token,auto_wake=False):
         super().__init__(hass,_LOGGER,name='360 S8 local',update_interval=timedelta(seconds=15))
         self.base=f'http://{host}:8787'
         self.headers={'Authorization':'Bearer '+token}
+        self.auto_wake=auto_wake
     async def get(self,path,as_bytes=False,timeout=10):
         session=async_get_clientsession(self.hass)
         async with session.get(self.base+path,headers=self.headers,timeout=aiohttp.ClientTimeout(total=timeout)) as response:
             response.raise_for_status()
             return await response.read() if as_bytes else await response.json()
     async def post(self,path,body=None,timeout=15):
+        # Commands/schedule writes may wake a dormant robot first (~20-75 s).
+        if self.auto_wake and isinstance(body,dict) and (path.startswith('/api/command/') or
+                path.startswith('/api/setting/') or path.startswith('/api/schedule/')):
+            body={**body,'auto_wake':True}; timeout=max(timeout,150)
         session=async_get_clientsession(self.hass)
         async with session.post(self.base+path,headers=self.headers,json=body,
                                 timeout=aiohttp.ClientTimeout(total=timeout)) as response:
@@ -61,7 +67,8 @@ async def async_setup(hass,config):
     return True
 
 async def async_setup_entry(hass,entry):
-    coordinator=S8Coordinator(hass,entry.data[CONF_HOST],entry.data[CONF_TOKEN])
+    coordinator=S8Coordinator(hass,entry.data[CONF_HOST],entry.data[CONF_TOKEN],
+                              auto_wake=entry.options.get(CONF_AUTO_WAKE,False))
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
     from .schedule import ScheduleCoordinator

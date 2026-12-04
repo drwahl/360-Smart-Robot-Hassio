@@ -68,9 +68,8 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
                 'asleep': st.get('asleep', False), 'last_command': st.get('last_command')}
 
     async def _send(self, path, body=None):
-        if self._status().get('asleep'):
-            raise HomeAssistantError('360 S8 is asleep (it sleeps when idle off the charger). '
-                                     'Press any button on it or put it on the dock, then try again.')
+        # start/dock wake the robot themselves; the bridge rejects anything that can't run
+        # while asleep (unless auto-wake is on) with a clear message.
         try:
             await self.coordinator.post(path, body or {})
         except aiohttp.ClientResponseError as exc:

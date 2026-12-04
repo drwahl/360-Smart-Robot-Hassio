@@ -1,7 +1,7 @@
-"""Read-only Home Assistant integration for the S8 local bridge.
+"""Home Assistant integration for the S8 local bridge.
 
-The proxy-host bridge stores maps/history itself; this integration never talks to the
-vendor cloud, sends robot commands, or changes consumable counters.
+The bridge stores maps/history itself; this integration never talks to the vendor
+cloud. The only robot command is switching the multi-story map (bridge opt-in).
 """
 import logging
 import aiohttp
@@ -15,7 +15,7 @@ from datetime import timedelta
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
-PLATFORMS = ['sensor','camera']
+PLATFORMS = ['sensor','camera','select']
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({vol.Required(CONF_HOST): cv.string, vol.Required(CONF_TOKEN): cv.string})
 }, extra=vol.ALLOW_EXTRA)
@@ -31,12 +31,23 @@ class S8Coordinator(DataUpdateCoordinator):
         async with session.get(self.base+path,headers=self.headers,timeout=aiohttp.ClientTimeout(total=10)) as response:
             response.raise_for_status()
             return await response.read() if as_bytes else await response.json()
+    async def post(self,path,body=None):
+        session=async_get_clientsession(self.hass)
+        async with session.post(self.base+path,headers=self.headers,json=body,
+                                timeout=aiohttp.ClientTimeout(total=15)) as response:
+            if response.status >= 400:
+                try: msg=(await response.json()).get('error') or response.reason
+                except (aiohttp.ContentTypeError, ValueError): msg=response.reason
+                raise aiohttp.ClientResponseError(response.request_info,response.history,
+                                                  status=response.status,message=msg)
+            return await response.json()
     async def _async_update_data(self):
         try:
             status=await self.get('/api/status')
             materials=await self.get('/api/materials')
             maps=await self.get('/api/maps')
-            return {'status':status,'materials':materials,'maps':maps}
+            stories=await self.get('/api/stories')
+            return {'status':status,'materials':materials,'maps':maps,'stories':stories}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
 

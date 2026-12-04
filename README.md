@@ -5,7 +5,11 @@ A local state and map/history store for the 360 Smart S8 robot vacuum, paired wi
 ## Implemented
 
 - Decode the S8's `20002` raw LZ4 map, named rooms, zones and dock position; render a PNG.
-- Store each seen map ID (floor) and revision in SQLite. Save a copy of `state.sqlite3` before experimenting with map edits. Revisions are **local backups, not a robot map-restore command**.
+- Store each seen map ID and revision in SQLite. Save a copy of `state.sqlite3` before experimenting with map edits.
+- **Multi-story maps** (the app's saved-map list). The robot reports the same `mapId` for every saved map; each is identified by its `cleanId` (`<serial>-<unix time the map was created>`). Switching maps in the app sends `infoType 21025 {"cmd":"changeMap","cleanId","downUrl","md5"}`; the robot downloads a gzip map file from 360's object storage, checks the md5, replies `{"code":0}` and starts reporting the new map roughly 100 s later. The app's "in use" label can lag behind the robot.
+  - The proxy (`StoryFiles.py`, in the cn360-proxy patch set) captures every map file the robot downloads, so switching to each saved map once in the app makes it restorable locally.
+  - The bridge lists maps at `/api/stories`, renders each at `/api/stories/{id}.png`, allows renaming via `POST /api/stories/{id}/name`, and restores with `POST /api/stories/{id}/restore`: the same `changeMap` command, but the download URL is served by the proxy from the local copy. Restore requires the robot to be docked and is **disabled unless `S8_ENABLE_MAP_RESTORE=true`**.
+  - Home Assistant exposes this as `select.<device>_multi_story_map`.
 - Record future cleaning sessions from status transitions. Historical cloud runs are not imported.
 - Track filter, brushes and sensor usage and implement a local reset baseline. This changes **Home Assistant's displayed lifetime only**, not the robot's counter; it does not replace the consumable physically.
 - Read-only HA sensors and map camera. The bridge's HTTP API requires a bearer token when bound beyond loopback.
@@ -29,4 +33,4 @@ s8_local:
 
 ## Remaining before cloud independence / full parity
 
-The patched proxy still needs 360's push key, registration and cloud connections. Multi-floor **storage** exists, but switching floors and restoring one on the robot must be reverse-engineered and tested. Cleaning history begins when this bridge is running; old records require an import. Consumable reset currently affects local display only. Movement, room/zone edit, mop no-go edit, and map restore need protocol verification with someone physically present. A health-based direct-cloud fallback for proxy-process failure is not implemented.
+The patched proxy still needs 360's push key, registration and cloud connections. Local map restore is implemented but has **not yet been exercised against the robot** (the app-initiated path was). Cleaning history begins when this bridge is running; old records require an import. Consumable reset currently affects local display only. Movement, room/zone edit, mop no-go edit, and map restore need protocol verification with someone physically present. A health-based direct-cloud fallback for proxy-process failure is not implemented.

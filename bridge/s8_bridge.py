@@ -1,8 +1,10 @@
-"""S8 local bridge: readonly status/map/history API and local consumable baselines.
+"""S8 local bridge: status/map/history API, local consumable baselines and
+multi-story map restore.
 
 Run with S8_BIND=127.0.0.1 by default. For LAN access set S8_BIND to the
 bridge host's LAN address and supply S8_TOKEN_FILE. Never
-expose the endpoint directly to the Internet. All robot commands are disabled.
+expose the endpoint directly to the Internet. The only robot command is the
+opt-in map restore (S8_ENABLE_MAP_RESTORE=true); no movement commands exist.
 """
 import json
 import logging
@@ -21,8 +23,76 @@ STATE = Store(os.environ.get('S8_STATE', str(Path(__file__).with_name('state.sql
 LOCK = threading.RLock()
 TOKEN_PATH = os.environ.get('S8_TOKEN_FILE')
 TOKEN = Path(TOKEN_PATH).read_text().strip() if TOKEN_PATH else None
+# Directory where the proxy stores captured map files (<cleanId>.gz + <cleanId>.json).
+STORY_DIR = Path(os.environ.get('S8_STORY_DIR', '/nonexistent'))
+# Restoring a map changes what the robot will clean. Opt-in until tested in person.
+ENABLE_RESTORE = os.environ.get('S8_ENABLE_MAP_RESTORE', '').lower() == 'true'
+RESTORE_TIMEOUT = 150  # robot took ~100 s to push the restored map in the capture
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 log = logging.getLogger('s8')
+
+
+def story_files():
+    """Restorable map files captured by the proxy: {cleanId: {md5,size,host}}."""
+    from s8_local import valid_clean_id
+    out = {}
+    if not STORY_DIR.is_dir(): return out
+    for meta in STORY_DIR.glob('*.json'):
+        try: info = json.loads(meta.read_text())
+        except (OSError, ValueError): continue
+        cid = info.get('clean_id')
+        if valid_clean_id(cid) and meta.stem == cid and len(str(info.get('md5',''))) == 32:
+            out[cid] = info
+    return out
+
+
+def list_stories():
+    files = story_files(); active = STATE.active_story()
+    stories = {s['story_id']: s for s in STATE.stories()}
+    for cid, info in files.items():
+        s = stories.setdefault(cid, {'story_id': cid, 'name': None, 'created_at': None,
+                                     'last_seen': None, 'rooms': None})
+        s['restorable'] = True; s['md5'] = info['md5']
+    from s8_local import created_from_clean_id, default_story_name
+    for s in stories.values():
+        s.setdefault('restorable', False); s.setdefault('md5', None)
+        s['created_at'] = s['created_at'] or created_from_clean_id(s['story_id'])
+        s['name'] = s['name'] or default_story_name(s['created_at'])
+        s['active'] = s['story_id'] == active
+    return sorted(stories.values(), key=lambda s: s['created_at'] or 0)
+
+
+RESTORE: dict = {'state': 'idle'}  # idle | sent | done | failed
+
+
+def restore_story(clean_id):
+    """Send the same changeMap (21025) the app sends, pointing at the proxy-served copy."""
+    info = story_files().get(clean_id)
+    if not info: raise ValueError('no captured map file for that story; switch to it once in the app first')
+    status = STATE.get_state('status')
+    if status.get('mode') not in ('charge', 'fullcharge'):
+        raise ValueError('robot must be docked and charging to change maps')
+    if status.get('cleanId') == clean_id: raise ValueError('that map is already in use')
+    if RESTORE.get('state') == 'sent' and time.time() - RESTORE['at'] < RESTORE_TIMEOUT:
+        raise ValueError('a map change is already in progress')
+    url = f"https://{info['host']}/{clean_id}?s8local=1"
+    cmd = {'infoType': '21025', 'data': {'cmd': 'changeMap', 'cleanId': clean_id,
+                                          'downUrl': url, 'md5': info['md5']}}
+    with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
+        sock.sendall(json.dumps(cmd).encode())
+    RESTORE.clear(); RESTORE.update(state='sent', target=clean_id, at=time.time(), previous=status.get('cleanId'))
+    log.warning('map change sent: %s -> %s', status.get('cleanId'), clean_id)
+    return dict(RESTORE)
+
+
+def restore_progress():
+    """Advance the restore state machine from observed robot state."""
+    if RESTORE.get('state') != 'sent': return dict(RESTORE)
+    if STATE.active_story() == RESTORE['target']:
+        RESTORE['state'] = 'done'; RESTORE['finished'] = time.time()
+    elif time.time() - RESTORE['at'] > RESTORE_TIMEOUT:
+        RESTORE['state'] = 'failed'; RESTORE['error'] = 'robot did not switch maps in time'
+    return dict(RESTORE)
 
 
 def ingest(msg):
@@ -95,7 +165,16 @@ class API(BaseHTTPRequestHandler):
             if path == '/api/status':
                 return self.reply(200,{'status':STATE.get_state('status'),
                                        'link':STATE.current.get('link',{'robot_connected':False}),
-                                       'active_map':STATE.get_state('map_id').get('map_id')})
+                                       'active_map':STATE.get_state('map_id').get('map_id'),
+                                       'active_story':STATE.active_story(),
+                                       'map_restore':restore_progress(),
+                                       'map_restore_enabled':ENABLE_RESTORE})
+            if path == '/api/stories': return self.reply(200,list_stories())
+            if path.startswith('/api/stories/') and path.endswith('.png'):
+                cid=path[len('/api/stories/'):-4]
+                m=STATE.get_story(cid)
+                if not m: return self.reply(404,{'error':'story map not seen yet'})
+                return self.reply(200,render_map(m),'image/png')
             if path == '/api/maps': return self.reply(200,STATE.maps())
             if path == '/api/materials': return self.reply(200,STATE.materials())
             if path == '/api/history':
@@ -135,6 +214,20 @@ class API(BaseHTTPRequestHandler):
     def _post_locked(self):
         if not self.auth(): return self.reply(401,{'error':'unauthorized'})
         path=urlsplit(self.path).path
+        if path.startswith('/api/stories/') and path.endswith('/name'):
+            cid=path[len('/api/stories/'):-len('/name')]
+            try:
+                body=json.loads(self.rfile.read(min(int(self.headers.get('Content-Length',0)),1024)) or b'{}')
+                STATE.rename_story(cid, body.get('name',''))
+            except (ValueError, json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
+            return self.reply(200,{'story_id':cid,'name':body['name'].strip()})
+        if path.startswith('/api/stories/') and path.endswith('/restore'):
+            if not ENABLE_RESTORE:
+                return self.reply(403,{'error':'map restore disabled (set S8_ENABLE_MAP_RESTORE=true)'})
+            cid=path[len('/api/stories/'):-len('/restore')]
+            try: return self.reply(202,restore_story(cid))
+            except ValueError as e: return self.reply(409,{'error':str(e)})
+            except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})
         if path.startswith('/api/materials/') and path.endswith('/reset'):
             name=path.split('/')[3]
             try: STATE.reset_material(name)

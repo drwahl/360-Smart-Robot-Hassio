@@ -1,0 +1,83 @@
+"""Bridge-level tests for multi-story listing and the restore guard rails (no robot)."""
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+TMP = tempfile.mkdtemp()
+os.environ['S8_STATE'] = os.path.join(TMP, 'state.db')
+os.environ['S8_STORY_DIR'] = os.path.join(TMP, 'stories')
+os.environ['S8_ENABLE_MAP_RESTORE'] = 'true'
+os.makedirs(os.environ['S8_STORY_DIR'])
+import s8_bridge as b  # noqa: E402
+
+OLD, NEW = 'SN1-1600000100', 'SN1-1600000200'
+
+
+def write_story(cid, md5='0'*32):
+    Path(b.STORY_DIR, cid + '.json').write_text(json.dumps(
+        {'clean_id': cid, 'md5': md5, 'size': 1, 'host': 'usw-clean-smartiot.oss-us-west-1.aliyuncs.com'}))
+
+
+class FakeProxy:
+    """Captures what the bridge would send to the proxy's local control port."""
+    def __init__(self):
+        self.sock = socket.socket(); self.sock.bind(('127.0.0.1', 0)); self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]; self.received = b''
+        threading.Thread(target=self._run, daemon=True).start()
+    def _run(self):
+        conn, _ = self.sock.accept()
+        with conn:
+            while chunk := conn.recv(4096): self.received += chunk
+
+
+class BridgeTests(unittest.TestCase):
+    def setUp(self):
+        b.RESTORE.clear(); b.RESTORE['state'] = 'idle'
+        for f in Path(b.STORY_DIR).iterdir(): f.unlink()
+
+    def test_listing_merges_captured_files(self):
+        write_story(OLD); write_story(NEW)
+        Path(b.STORY_DIR, '..evil.json').write_text(json.dumps({'clean_id': '../x-1', 'md5': '0'*32}))
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
+        stories = b.list_stories()
+        self.assertEqual([s['story_id'] for s in stories], [OLD, NEW])
+        self.assertTrue(all(s['restorable'] for s in stories))
+        self.assertEqual([s['active'] for s in stories], [False, True])
+
+    def test_restore_refuses_unsafe_states(self):
+        write_story(OLD)
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': OLD})
+        with self.assertRaisesRegex(ValueError, 'already in use'): b.restore_story(OLD)
+        b.STATE.update_status({'mode': 'totalClean', 'cleanId': NEW})
+        with self.assertRaisesRegex(ValueError, 'docked'): b.restore_story(OLD)
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
+        with self.assertRaisesRegex(ValueError, 'no captured'): b.restore_story('SN1-5')
+
+    def test_restore_sends_local_change_map_and_tracks_progress(self):
+        write_story(OLD, md5='a'*32)
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
+        proxy = FakeProxy(); os.environ['S8_PROXY'] = '127.0.0.1'
+        orig = socket.create_connection
+        socket.create_connection = lambda addr, timeout=None: orig(('127.0.0.1', proxy.port), timeout)
+        try: state = b.restore_story(OLD)
+        finally: socket.create_connection = orig
+        self.assertEqual(state['state'], 'sent')
+        for _ in range(50):
+            if proxy.received: break
+            threading.Event().wait(0.02)
+        cmd = json.loads(proxy.received)
+        self.assertEqual(cmd['infoType'], '21025')
+        self.assertEqual(cmd['data'], {'cmd': 'changeMap', 'cleanId': OLD, 'md5': 'a'*32,
+            'downUrl': f'https://usw-clean-smartiot.oss-us-west-1.aliyuncs.com/{OLD}?s8local=1'})
+        with self.assertRaisesRegex(ValueError, 'in progress'): b.restore_story(OLD)
+        self.assertEqual(b.restore_progress()['state'], 'sent')
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': OLD})
+        self.assertEqual(b.restore_progress()['state'], 'done')
+
+
+if __name__ == '__main__':
+    unittest.main()

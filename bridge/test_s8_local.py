@@ -54,6 +54,27 @@ class LocalTests(unittest.TestCase):
             s.update_status({'mode':'charge','cleanTime':60,'cleanArea':2,'cleanId':'new'})
             self.assertIsNotNone(s.history()[0]['ended_at'])
 
+    def test_stories_keyed_by_clean_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            s=Store(Path(d)/'state.db')
+            a=copy.deepcopy(self.map); a['cleanId']='SN1-1600000200'
+            b=copy.deepcopy(self.map); b['cleanId']='SN1-1600000100'  # same mapId, different story
+            s.put_map(a); s.put_map(b)
+            ids=[x['story_id'] for x in s.stories()]
+            self.assertEqual(ids,['SN1-1600000100','SN1-1600000200'])  # oldest first
+            s.update_status({'mode':'fullcharge','cleanId':'SN1-1600000200'})
+            self.assertEqual([x['active'] for x in s.stories()],[False,True])
+            s.rename_story('SN1-1600000100','Upstairs')
+            self.assertEqual(s.stories()[0]['name'],'Upstairs')
+            with self.assertRaises(ValueError): s.rename_story('SN1-1','x')
+            with self.assertRaises(ValueError): s.rename_story('SN1-1600000100','')
+
+    def test_clean_id_validation(self):
+        from s8_local import valid_clean_id
+        self.assertTrue(valid_clean_id('360TY000000000000-1600000200'))
+        for bad in ('../etc-1','SN1-abc','SN1','SN 1-12',None,'a/b-1'):
+            self.assertFalse(valid_clean_id(bad), bad)
+
     def test_local_consumable_reset(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/'state.db')

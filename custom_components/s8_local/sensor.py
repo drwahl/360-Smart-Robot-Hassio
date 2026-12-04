@@ -12,8 +12,8 @@ FIELDS = [
  ('clean_time','Current clean time','cleanTime',None),
  ('clean_area','Current clean area','cleanArea',None),
  ('last_error','Error state','errorState',None),
- ('active_floor','Active map','active_map',None),
- ('saved_floors','Saved floor count','maps',None),
+ ('active_floor','Active multi-story map','active_story',None),
+ ('saved_floors','Saved map count','stories',None),
  ('robot_online','Robot connected','robot_connected',None),
 ]
 
@@ -30,8 +30,10 @@ class S8Sensor(CoordinatorEntity,SensorEntity):
     @property
     def native_value(self):
         d=self.coordinator.data
-        if self.key=='active_floor': return d['status']['active_map']
-        if self.key=='saved_floors': return len(d['maps'])
+        if self.key=='active_floor':
+            return next((s['name'] for s in d.get('stories') or [] if s.get('active')),
+                        d['status'].get('active_story'))
+        if self.key=='saved_floors': return len(d.get('stories') or [])
         if self.key=='robot_online': return d['status']['link'].get('robot_connected',False)
         v=d['status']['status'].get(self.field)
         if isinstance(v,(list,dict)): return str(v)

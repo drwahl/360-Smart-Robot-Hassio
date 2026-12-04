@@ -29,6 +29,18 @@ CREATE TABLE IF NOT EXISTS consumables (
  name TEXT PRIMARY KEY, baseline REAL NOT NULL, reset_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+-- Multi-story maps. The robot reports the same mapId for every story; the
+-- cleanId ("<sn>-<unix time map was created>") is the real identity.
+CREATE TABLE IF NOT EXISTS stories (
+ clean_id TEXT PRIMARY KEY, name TEXT, created_at INTEGER, observed_at INTEGER NOT NULL,
+ map_id INTEGER, data TEXT NOT NULL
+);
+-- Opaque gzip blob the robot downloads for changeMap (21025). Only file we can
+-- hand back to the robot to restore a story; md5 must match exactly.
+CREATE TABLE IF NOT EXISTS story_files (
+ clean_id TEXT PRIMARY KEY, md5 TEXT NOT NULL, size INTEGER NOT NULL,
+ captured_at INTEGER NOT NULL, blob BLOB NOT NULL
+);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean'}  # fallback: status cleanTime increasing
@@ -71,6 +83,22 @@ def unpack_grid(data: dict) -> bytes:
     w, h = int(data['width']), int(data['height'])
     if not 0 < w*h <= 4_000_000: raise ValueError('invalid map dimensions')
     return decode_block(src, w*h)
+
+
+def valid_clean_id(clean_id) -> bool:
+    """cleanId is '<serial>-<unix seconds>'; reject anything that could escape a URL/path."""
+    if not isinstance(clean_id, str) or len(clean_id) > 64 or '-' not in clean_id: return False
+    serial, _, stamp = clean_id.rpartition('-')
+    return serial.isalnum() and stamp.isdigit()
+
+
+def created_from_clean_id(clean_id):
+    try: return int(clean_id.rpartition('-')[2])
+    except (AttributeError, ValueError): return None
+
+
+def default_story_name(created):
+    return 'Map ' + time.strftime('%Y-%m-%d', time.localtime(created)) if created else 'Map'
 
 
 def map_metadata(data: dict) -> dict:
@@ -140,7 +168,60 @@ class Store:
                         (data['mapId'],now,digest,payload))
         self.db.execute('INSERT INTO maps VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET observed_at=excluded.observed_at,data=excluded.data',
                         (data['mapId'], now, payload))
+        cid = data.get('cleanId')
+        if cid:
+            self.db.execute('INSERT INTO stories(clean_id,created_at,observed_at,map_id,data) VALUES (?,?,?,?,?) '
+                            'ON CONFLICT(clean_id) DO UPDATE SET observed_at=excluded.observed_at,map_id=excluded.map_id,data=excluded.data',
+                            (cid, created_from_clean_id(cid), now, data['mapId'], payload))
         self.db.commit()
+
+    # ---- multi-story maps -------------------------------------------------
+    def stories(self):
+        active = self.active_story()
+        files = {r[0]: r[1] for r in self.db.execute('SELECT clean_id, md5 FROM story_files')}
+        out = []
+        for cid, name, created, observed, data in self.db.execute(
+                'SELECT clean_id,name,created_at,observed_at,data FROM stories ORDER BY created_at'):
+            out.append({'story_id': cid, 'name': name or default_story_name(created),
+                        'created_at': created, 'last_seen': observed,
+                        'rooms': len(json.loads(data).get('smartArea', {}).get('value', [])),
+                        'active': cid == active, 'restorable': cid in files, 'md5': files.get(cid)})
+        # Files captured for stories whose map push we have not seen yet.
+        known = {s['story_id'] for s in out}
+        for cid, md5 in files.items():
+            if cid not in known:
+                created = created_from_clean_id(cid)
+                out.append({'story_id': cid, 'name': default_story_name(created), 'created_at': created,
+                            'last_seen': None, 'rooms': None, 'active': cid == active,
+                            'restorable': True, 'md5': md5})
+        return sorted(out, key=lambda s: s['created_at'] or 0)
+
+    def get_story(self, clean_id):
+        row = self.db.execute('SELECT data FROM stories WHERE clean_id=?', (clean_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def rename_story(self, clean_id, name):
+        name = str(name).strip()
+        if not name or len(name) > 64: raise ValueError('name must be 1-64 characters')
+        if not self.db.execute('SELECT 1 FROM stories WHERE clean_id=?', (clean_id,)).fetchone():
+            raise ValueError('unknown story')
+        self.db.execute('UPDATE stories SET name=? WHERE clean_id=?', (name, clean_id)); self.db.commit()
+
+    def active_story(self):
+        return self.get_state('status').get('cleanId')
+
+    def put_story_file(self, clean_id, blob):
+        if not valid_clean_id(clean_id): raise ValueError('invalid story id')
+        if not blob.startswith(b'\x1f\x8b'): raise ValueError('story file is not gzip')
+        md5 = hashlib.md5(blob).hexdigest()
+        self.db.execute('INSERT INTO story_files VALUES (?,?,?,?,?) ON CONFLICT(clean_id) DO UPDATE SET '
+                        'md5=excluded.md5,size=excluded.size,captured_at=excluded.captured_at,blob=excluded.blob',
+                        (clean_id, md5, len(blob), int(time.time()), blob))
+        self.db.commit(); return md5
+
+    def get_story_file(self, clean_id):
+        row = self.db.execute('SELECT md5, blob FROM story_files WHERE clean_id=?', (clean_id,)).fetchone()
+        return (row[0], bytes(row[1])) if row else None
 
     def revisions(self, map_id):
         return [dict(zip(('revision_id','observed_at','digest'),row)) for row in self.db.execute(

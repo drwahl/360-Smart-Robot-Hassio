@@ -26,11 +26,15 @@ Status as of 2026-12-04. Items are roughly in priority order within each section
 - [x] Consumable reset buttons (local baseline).
 - [x] Cleaning history: rewritten session tracking (pause/resume/return stay one run; stale robot counters not trusted), `sensor.*_last_clean` with recent runs. Today's 3 test runs corrected.
 - [x] Renamed `*_active_map` → `*_active_multi_story_map`, `*_saved_floor_count` → `*_saved_map_count`.
-- [ ] **Scheduling**: robot reports `timerStatus`; capture the app creating/editing a schedule to get the command format, then add schedule entities/services.
+- [x] **Scheduling** (stored on the robot): read `21002`, write full list `21001`. Switch per schedule, do-not-disturb switch, `s8_local.add_schedule` / `update_schedule` / `delete_schedule` / `set_do_not_disturb`. Live-tested add/disable/edit/delete on the S8.
+- [x] **Sleep handling**: robot goes `dormant` off the charger and ignores commands until woken physically. `binary_sensor.*_asleep`; commands fail immediately with a clear message instead of timing out; sleep notices are not problem alerts.
+- [ ] Remote wake: capture what (if anything) the app does to wake a dormant robot.
 - [ ] Verify the unverified commands above on the S8 (needs someone present), then flip them to verified.
 - [ ] Zone (rectangle) cleaning (`21032`).
 
 ## Reliability
+
+- [x] Proxy: reassemble cloud frames and local-control JSON split across 1 KiB reads (large commands like schedules were dropped).
 
 - [ ] **Local control after reboot.** After a reboot the S8 sometimes uses a TLS push endpoint (port 443) that the proxy now passes through untouched, so the robot stays online but local commands can't reach it until it falls back to the plain port-80 channel (today that took a power cycle). Options: terminate that TLS channel in the proxy, or steer `/list/get` so the robot only ever gets port-80 endpoints.
 - [ ] **Start/dock latency.** Start and dock take 30–70 s; pause is near-instant. Timestamp proxy forward vs. robot ack to confirm it's robot-side.

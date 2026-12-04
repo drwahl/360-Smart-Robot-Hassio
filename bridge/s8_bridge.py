@@ -65,6 +65,10 @@ def list_stories():
 
 RESTORE: dict = {'state': 'idle'}  # idle | sent | done | failed
 
+
+class RobotAsleep(Exception):
+    """Robot is dormant and won't act on commands until woken physically."""
+
 # Robot commands from HA. Opt-in via S8_ENABLE_COMMANDS; settings that were never
 # exercised on the S8 additionally need S8_ENABLE_UNVERIFIED=true.
 ENABLE_COMMANDS = os.environ.get('S8_ENABLE_COMMANDS', '').lower() == 'true'
@@ -72,10 +76,22 @@ ENABLE_UNVERIFIED = os.environ.get('S8_ENABLE_UNVERIFIED', '').lower() == 'true'
 LAST_COMMAND: dict = {}
 
 
+# The S8 goes "dormant" (notice 6203) when idle off the charger. It keeps reporting
+# status but ignores commands until woken by a button press. Fail fast instead of timing out.
+ASLEEP_MODES = {'dormant', 'sleep'}
+ASLEEP_MESSAGE = ('robot is asleep (it sleeps when idle off the charger); press any button on it '
+                  'or put it on the dock, then try again')
+
+
+def robot_asleep():
+    return STATE.get_state('status').get('mode') in ASLEEP_MODES
+
+
 def send_command(kind, name, body):
     """kind: 'action' or 'setting'. Returns what was sent. Raises ValueError/PermissionError."""
     import s8_commands as sc
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    if robot_asleep(): raise RobotAsleep(ASLEEP_MESSAGE)
     if kind == 'action':
         if name not in sc.ACTIONS: raise ValueError('unknown action')
         cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'))
@@ -103,6 +119,7 @@ def restore_story(clean_id):
     info = story_files().get(clean_id)
     if not info: raise ValueError('no captured map file for that story; switch to it once in the app first')
     status = STATE.get_state('status')
+    if robot_asleep(): raise ValueError(ASLEEP_MESSAGE)
     if status.get('mode') not in ('charge', 'fullcharge'):
         raise ValueError('robot must be docked and charging to change maps')
     if status.get('cleanId') == clean_id: raise ValueError('that map is already in use')
@@ -131,7 +148,81 @@ def restore_progress():
 
 def ingest(msg):
     with LOCK:
+        _resolve_reply(msg)
         return _ingest_locked(msg)
+
+
+# ---- request/reply over the proxy stream ----------------------------------------
+# The proxy assigns its own taskid, so replies are matched by infoType; REPLY_LOCK
+# serialises round-trips so only one request per infoType is ever outstanding.
+REPLY_LOCK = threading.Lock()
+REPLY_COND = threading.Condition()
+REPLIES: dict = {}
+
+
+def _resolve_reply(msg):
+    r = (msg.get('data') or {}).get('cmd_response') if isinstance(msg.get('data'), dict) else None
+    if r and r.get('infoType'):
+        with REPLY_COND:
+            REPLIES[str(r['infoType'])] = (time.time(), r.get('result'))
+            REPLY_COND.notify_all()
+
+
+def robot_request(info_type, data, timeout=45):
+    """Send a command and wait for the robot's matching /clean/cmd/response."""
+    if not STATE.current.get('link', {}).get('robot_connected'):
+        raise ValueError('robot is not connected to the local proxy')
+    if robot_asleep(): raise RobotAsleep(ASLEEP_MESSAGE)
+    with REPLY_LOCK:
+        sent_at = time.time()
+        with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
+            sock.sendall(json.dumps({'infoType': info_type, 'data': data}).encode())
+        with REPLY_COND:
+            ok = REPLY_COND.wait_for(lambda: REPLIES.get(info_type, (0,))[0] >= sent_at, timeout=timeout)
+            if not ok:
+                if robot_asleep(): raise RobotAsleep(ASLEEP_MESSAGE)  # fell asleep mid-request
+                raise TimeoutError(f'robot did not answer {info_type} within {timeout}s')
+            result = REPLIES[info_type][1] or {}
+    if result.get('message') not in (None, 'ok'):
+        raise ValueError(f'robot rejected {info_type}: {result.get("message")}')
+    return result.get('data') or {}
+
+
+SCHEDULE_CACHE: dict = {}
+
+
+def read_schedule():
+    data = robot_request('21002', {})
+    if not isinstance(data.get('value'), list): raise ValueError('unexpected schedule reply')
+    SCHEDULE_CACHE.clear(); SCHEDULE_CACHE.update(data, read_at=time.time())
+    return data
+
+
+def change_schedule(op, index=None, body=None):
+    """Read-modify-write the robot's full schedule list, then read it back to confirm."""
+    import s8_schedule as ss
+    if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    with SCHEDULE_WRITE_LOCK:
+        current = read_schedule()
+        value = ss.apply(current, op, index, body)
+        log.warning('schedule %s index=%s body=%s', op, index, body)
+        robot_request('21001', ss.write_payload(current, value))
+        after = read_schedule()
+        if len(after['value']) != len(value):
+            raise ValueError('robot schedule did not change as expected; re-read shows '
+                             f"{len(after['value'])} entries")
+        return schedule_view(after)
+
+
+SCHEDULE_WRITE_LOCK = threading.Lock()
+
+
+def schedule_view(data=None):
+    import s8_schedule as ss
+    data = data or SCHEDULE_CACHE
+    if not data: return None
+    return {'time_zone': data.get('timeZone'), 'read_at': data.get('read_at'),
+            'entries': [ss.describe(i, e) for i, e in enumerate(data.get('value') or [])]}
 
 
 # Long-poll subscribers (Home Assistant) waiting for new alerts.
@@ -216,6 +307,16 @@ class API(BaseHTTPRequestHandler):
 
     def do_GET(self):
         # Long-poll must not hold LOCK (it would block ingest and other requests).
+        if urlsplit(self.path).path == '/api/schedule':
+            if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+            fresh = parse_qs(urlsplit(self.path).query).get('refresh',['0'])[0] == '1'
+            try:
+                if fresh or not SCHEDULE_CACHE or time.time() - SCHEDULE_CACHE.get('read_at',0) > 300:
+                    read_schedule()
+            except (ValueError, TimeoutError, OSError, RobotAsleep) as e:
+                if not SCHEDULE_CACHE: return self.reply(503,{'error':str(e)})
+                return self.reply(200,dict(schedule_view() or {},stale=True,error=str(e)))
+            return self.reply(200,schedule_view())
         if urlsplit(self.path).path == '/api/alerts/wait':
             if not self.auth(): return self.reply(401,{'error':'unauthorized'})
             q = parse_qs(urlsplit(self.path).query)
@@ -239,6 +340,7 @@ class API(BaseHTTPRequestHandler):
                                        'map_restore':restore_progress(),
                                        'map_restore_enabled':ENABLE_RESTORE,
                                        'commands_enabled':ENABLE_COMMANDS,
+                                       'asleep':robot_asleep(),
                                        'unverified_enabled':ENABLE_UNVERIFIED,
                                        'last_command':LAST_COMMAND or None})
             if path == '/api/stories': return self.reply(200,list_stories())
@@ -288,6 +390,23 @@ class API(BaseHTTPRequestHandler):
             return self.reply(400,{'error':str(e)})
 
     def do_POST(self):
+        path = urlsplit(self.path).path
+        if path.startswith('/api/schedule/'):  # blocks on robot round-trips: no LOCK
+            if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+            parts = path.split('/')[3:]  # add | <index>/update | <index>/delete | dnd
+            try:
+                n=min(int(self.headers.get('Content-Length',0) or 0),4096)
+                body=json.loads(self.rfile.read(n) or b'{}') if n else {}
+                if not isinstance(body,dict): raise ValueError('body must be an object')
+                if parts == ['add']: return self.reply(200,change_schedule('add',body=body))
+                if parts == ['dnd']: return self.reply(200,change_schedule('set_dnd',body=body))
+                if len(parts) == 2 and parts[0].isdigit() and parts[1] in ('update','delete'):
+                    return self.reply(200,change_schedule(parts[1],int(parts[0]),body))
+                return self.reply(404,{'error':'not found'})
+            except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
+            except PermissionError as e: return self.reply(403,{'error':str(e)})
+            except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
+            except (TimeoutError,OSError) as e: return self.reply(503,{'error':str(e)})
         with LOCK:
             return self._post_locked()
 
@@ -302,6 +421,7 @@ class API(BaseHTTPRequestHandler):
                 body=json.loads(self.rfile.read(n) or b'{}') if n else {}
                 if not isinstance(body,dict): raise ValueError('body must be an object')
                 return self.reply(202,send_command(kind,name,body))
+            except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
             except PermissionError as e: return self.reply(403,{'error':str(e)})
             except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
             except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})

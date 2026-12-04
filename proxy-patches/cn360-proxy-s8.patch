@@ -1,5 +1,5 @@
 diff --git a/python/EchoServer.py b/python/EchoServer.py
-index 32583ac..1c575f5 100644
+index 32583ac..8404276 100644
 --- a/python/EchoServer.py
 +++ b/python/EchoServer.py
 @@ -6,6 +6,8 @@ from PacketParser import Server_Packet
@@ -52,7 +52,55 @@ index 32583ac..1c575f5 100644
    def set_push_key(self, push_key: str) -> None:
      """Set and save the push key"""
      self.push_key = push_key
-@@ -184,22 +191,32 @@ class EchoServer:
+@@ -117,18 +124,27 @@ class EchoServer:
+       self.update_local_control(None)
+     
+   def _handle_local_data(self, message: bytes) -> None:
+-    """Handle messages from local control"""
+-    message_str = message.decode("utf-8")
+-    if "}{" in message_str:
+-      messages = message_str.split("}{", maxsplit=1)
+-      messages[0] = messages[0] + "}"
+-      messages[1] = "{" + messages[1]
+-      for msg in messages:
+-        self._handle_local_data(msg.encode("utf-8"))
+-      return
+-    
++    """Handle bytes from local control. Reads arrive in 1 KiB chunks, so buffer and
++    decode complete JSON objects (possibly several, possibly split across reads)."""
++    buf = getattr(self, "_local_rx", "") + message.decode("utf-8", errors="replace")
++    decoder = json.JSONDecoder()
++    while True:
++      buf = buf.lstrip()
++      if not buf: break
++      try:
++        obj, end = decoder.raw_decode(buf)
++      except json.JSONDecodeError:
++        if len(buf) > 65536:  # garbage or abuse: drop it
++          _LOGGER.error("Discarding oversized/invalid local control data")
++          buf = ""
++        break
++      buf = buf[end:]
++      self._handle_local_message(obj)
++    self._local_rx = buf
++
++  def _handle_local_message(self, user_data: dict) -> None:
+     try:
+-      user_data = json.loads(message.decode("utf-8"))
++      if not isinstance(user_data, dict): raise ValueError("expected a JSON object")
+       
+       data = {
+         "data": json.dumps(user_data.get("data", {})),
+@@ -153,7 +169,7 @@ class EchoServer:
+       self.robot_socket.send_data(to_send)
+       _LOGGER.debug("Forwarded local control message to robot")
+     except Exception as e:
+-      _LOGGER.exception(f"Error handling local control message: {message}")
++      _LOGGER.exception(f"Error handling local control message: {str(user_data)[:200]}")
+       
+   def update_local_control(self, toSend: dict = None, origin: str = "robot") -> None:
+     """Update local control connection status"""
+@@ -184,29 +200,68 @@ class EchoServer:
      else:
        _LOGGER.warning(f"Disconnected from remote server {self.remote_ip}:{self.remote_port}")
      self.update_local_control()
@@ -100,7 +148,46 @@ index 32583ac..1c575f5 100644
    def _handle_cloud_data(self, message) -> None:
      """Handle messages from cloud"""
      
-@@ -255,6 +272,9 @@ class EchoServer:
+-    # Forward message from Server to Robot
++    # Forward message from Server to Robot (raw bytes, unchanged)
+     self.robot_socket.send_data(message)
+-    
+-    # Decrypt the message and process it
++
++    # Decoding only: TCP reads are 1 KiB, so reassemble frames before parsing.
++    # Frame: 0x0005, type(2), len_ack(2), ack(len_ack), remaining(4) then `remaining` bytes.
++    buf = getattr(self, "_cloud_rx", b"") + message
++    frames = []
++    while len(buf) >= 4:
++      if buf[:2] != b"\x00\x05":
++        i = buf.find(b"\x00\x05", 1)
++        buf = buf[i:] if i > 0 else b""
++        continue
++      ftype = int.from_bytes(buf[2:4], "big")
++      if ftype == 0x0001:  # 4-byte keepalive
++        buf = buf[4:]; continue
++      if len(buf) < 6: break
++      len_ack = int.from_bytes(buf[4:6], "big")
++      if ftype != 0x0003:  # e.g. 0x0006 handshake: magic, type, len, string (no body)
++        if len(buf) < 6 + len_ack: break
++        buf = buf[6 + len_ack:]; continue
++      hdr = 6 + len_ack + 4
++      if len(buf) < hdr: break
++      # remaining_size = seq(8) + product(4) + payload_size(4) + payload (see PacketParser.build)
++      total = hdr + int.from_bytes(buf[6 + len_ack:hdr], "big")
++      if total > 1 << 20:  # implausible: drop a byte and resync on the next magic
++        buf = buf[1:]; continue
++      if len(buf) < total: break
++      frames.append(buf[:total]); buf = buf[total:]
++    self._cloud_rx = buf[-65536:]
++    for frame in frames:
++      self._decode_cloud_frame(frame)
++
++  def _decode_cloud_frame(self, message) -> None:
+     try:
+       packet = Server_Packet(message, self.push_key)
+       if packet.type != 0x0003:
+@@ -255,6 +310,9 @@ class EchoServer:
          self._connect_cloud_server()
      else:
        _LOGGER.warning("Robot disconnected")

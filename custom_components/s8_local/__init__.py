@@ -26,15 +26,15 @@ class S8Coordinator(DataUpdateCoordinator):
         super().__init__(hass,_LOGGER,name='360 S8 local',update_interval=timedelta(seconds=15))
         self.base=f'http://{host}:8787'
         self.headers={'Authorization':'Bearer '+token}
-    async def get(self,path,as_bytes=False):
+    async def get(self,path,as_bytes=False,timeout=10):
         session=async_get_clientsession(self.hass)
-        async with session.get(self.base+path,headers=self.headers,timeout=aiohttp.ClientTimeout(total=10)) as response:
+        async with session.get(self.base+path,headers=self.headers,timeout=aiohttp.ClientTimeout(total=timeout)) as response:
             response.raise_for_status()
             return await response.read() if as_bytes else await response.json()
-    async def post(self,path,body=None):
+    async def post(self,path,body=None,timeout=15):
         session=async_get_clientsession(self.hass)
         async with session.post(self.base+path,headers=self.headers,json=body,
-                                timeout=aiohttp.ClientTimeout(total=15)) as response:
+                                timeout=aiohttp.ClientTimeout(total=timeout)) as response:
             if response.status >= 400:
                 try: msg=(await response.json()).get('error') or response.reason
                 except (aiohttp.ContentTypeError, ValueError): msg=response.reason
@@ -64,9 +64,72 @@ async def async_setup_entry(hass,entry):
     coordinator=S8Coordinator(hass,entry.data[CONF_HOST],entry.data[CONF_TOKEN])
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
+    from .schedule import ScheduleCoordinator
+    sched=ScheduleCoordinator(hass,coordinator)
+    await sched.async_refresh()  # don't fail setup if the robot is briefly offline
+    hass.data[DOMAIN][f'{entry.entry_id}_schedule']=sched
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
     entry.async_create_background_task(hass,_alert_listener(hass,coordinator),f'{DOMAIN}_alerts')
+    _register_services(hass)
     return True
+
+
+def _register_services(hass):
+    """s8_local.add_schedule / update_schedule / delete_schedule / set_do_not_disturb."""
+    if hass.services.has_service(DOMAIN,'add_schedule'): return
+    from homeassistant.exceptions import HomeAssistantError
+    days=vol.All(cv.ensure_list,[vol.In(['sun','mon','tue','wed','thu','fri','sat'])])
+    common={vol.Optional('rooms'):vol.All(cv.ensure_list,[vol.Coerce(int)]),
+            vol.Optional('suction'):vol.In(['quiet','auto','strong','max']),
+            vol.Optional('water'):vol.In([0,1,2,3]),
+            vol.Optional('passes'):vol.In([1,2]),
+            vol.Optional('enabled'):cv.boolean}
+
+    def _sched():
+        for k,v in hass.data[DOMAIN].items():
+            if k.endswith('_schedule'): return v
+        raise HomeAssistantError('360 S8 not set up')
+
+    def _body(call):
+        b={k:v for k,v in call.data.items() if k!='schedule'}
+        if 'time' in b: b['time']=b['time'].strftime('%H:%M') if hasattr(b['time'],'strftime') else str(b['time'])[:5]
+        if 'at' in b:
+            from homeassistant.util import dt as dt_util
+            at=b['at']
+            if at.tzinfo is None: at=at.replace(tzinfo=dt_util.get_default_time_zone())
+            b['at']=int(at.timestamp())
+        return b
+
+    def _index(call):
+        """`schedule` is the 1-based number shown in HA (cleaning schedules only)."""
+        entries=(_sched().data or {}).get('entries') or []
+        cleaning=[e for e in entries if e['type']!='do_not_disturb']
+        n=call.data['schedule']
+        if not 1<=n<=len(cleaning): raise HomeAssistantError(f'no schedule #{n}')
+        return cleaning[n-1]['index']
+
+    async def add(call):
+        b=_body(call)
+        if ('time' in b)==('at' in b): raise HomeAssistantError('give either time+days (repeating) or at (one-off)')
+        if 'time' in b and 'days' not in b: b['days']=['sun','mon','tue','wed','thu','fri','sat']
+        await _sched().change('/api/schedule/add',b)
+    async def update(call):
+        await _sched().change(f'/api/schedule/{_index(call)}/update',_body(call))
+    async def delete(call):
+        await _sched().change(f'/api/schedule/{_index(call)}/delete')
+    async def dnd(call):
+        b={k:(v.strftime('%H:%M') if hasattr(v,'strftime') else v) for k,v in call.data.items()}
+        await _sched().change('/api/schedule/dnd',b)
+
+    hass.services.async_register(DOMAIN,'add_schedule',add,schema=vol.Schema({
+        vol.Optional('time'):cv.time, vol.Optional('days'):days, vol.Optional('at'):cv.datetime, **common}))
+    hass.services.async_register(DOMAIN,'update_schedule',update,schema=vol.Schema({
+        vol.Required('schedule'):vol.All(vol.Coerce(int),vol.Range(min=1)),
+        vol.Optional('time'):cv.time, vol.Optional('days'):days, vol.Optional('at'):cv.datetime, **common}))
+    hass.services.async_register(DOMAIN,'delete_schedule',delete,schema=vol.Schema({
+        vol.Required('schedule'):vol.All(vol.Coerce(int),vol.Range(min=1))}))
+    hass.services.async_register(DOMAIN,'set_do_not_disturb',dnd,schema=vol.Schema({
+        vol.Optional('start'):cv.time, vol.Optional('end'):cv.time, vol.Optional('enabled'):cv.boolean}))
 
 
 EVENT_ALERT = f'{DOMAIN}_alert'
@@ -110,5 +173,10 @@ async def _alert_listener(hass,coordinator):
 
 async def async_unload_entry(hass,entry):
     ok=await hass.config_entries.async_unload_platforms(entry,PLATFORMS)
-    if ok: hass.data[DOMAIN].pop(entry.entry_id,None)
+    if ok:
+        hass.data[DOMAIN].pop(entry.entry_id,None)
+        hass.data[DOMAIN].pop(f'{entry.entry_id}_schedule',None)
+        if not any(k.endswith('_schedule') for k in hass.data[DOMAIN]):
+            for s in ('add_schedule','update_schedule','delete_schedule','set_do_not_disturb'):
+                hass.services.async_remove(DOMAIN,s)
     return ok

@@ -1474,13 +1474,13 @@
  {
   "source": "notice",
   "code": 6202,
-  "category": "battery",
+  "category": "sleep",
   "meaning": "The sweeper has been dormant for 12 hours. To protect battery health, it will shut down automatically"
  },
  {
   "source": "notice",
   "code": 6203,
-  "category": "battery",
+  "category": "sleep",
   "meaning": "The sweeper is dormant, in order to protect the battery health, it will shut down after 12 hours (operating the sweeper can exit hibernation)"
  }
 ]

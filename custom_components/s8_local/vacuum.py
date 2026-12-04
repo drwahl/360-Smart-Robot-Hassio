@@ -65,9 +65,12 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
     def extra_state_attributes(self):
         st = self._status(); s = st.get('status') or {}
         return {'mode': s.get('mode'), 'sub_mode': s.get('subMode'), 'battery': s.get('elec'),
-                'last_command': st.get('last_command')}
+                'asleep': st.get('asleep', False), 'last_command': st.get('last_command')}
 
     async def _send(self, path, body=None):
+        if self._status().get('asleep'):
+            raise HomeAssistantError('360 S8 is asleep (it sleeps when idle off the charger). '
+                                     'Press any button on it or put it on the dock, then try again.')
         try:
             await self.coordinator.post(path, body or {})
         except aiohttp.ClientResponseError as exc:

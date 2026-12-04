@@ -68,3 +68,6 @@ class S8Switch(CoordinatorEntity, SwitchEntity):
 async def async_setup_entry(hass, entry, async_add_entities):
     c = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([S8Switch(c, *s) for s in SWITCHES])
+    from .schedule import setup_dynamic
+    sched = hass.data[DOMAIN][f'{entry.entry_id}_schedule']
+    entry.async_on_unload(setup_dynamic(sched, async_add_entities))

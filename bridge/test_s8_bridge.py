@@ -109,6 +109,26 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(json.loads(raw), {'infoType': '21005', 'data': {'mode': 'areaClean', 'areaId': [2, 5]}})
         b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
 
+    def test_asleep_fails_fast(self):
+        import time as _t
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.ENABLE_COMMANDS = True
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
+        t0 = _t.monotonic()
+        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.send_command('action', 'start', {})
+        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.robot_request('21002', {})
+        with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.change_schedule('delete', 0)
+        write_story(OLD)
+        with self.assertRaisesRegex(ValueError, 'asleep'): b.restore_story(OLD)
+        self.assertLess(_t.monotonic() - t0, 1)  # no 45 s timeouts
+        # Sleep notice is informational, not a problem alert.
+        import s8_local
+        s8_local.load_code_table(Path(__file__).with_name('error_codes.json'))
+        self.assertEqual(s8_local.describe_code('notice', 6203)[0], 'sleep')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW})
+        self.assertFalse(b.robot_asleep())
+        b.ENABLE_COMMANDS = False
+
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path
         t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,

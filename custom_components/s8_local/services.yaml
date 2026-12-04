@@ -1,0 +1,90 @@
+add_schedule:
+  name: Add schedule
+  description: Add a cleaning schedule on the robot. Give time (+ days) for a repeating schedule, or at for a one-off.
+  fields:
+    time:
+      name: Time
+      example: "03:00"
+      selector: {time: {}}
+    days:
+      name: Days
+      example: ["mon", "wed", "fri"]
+      selector:
+        select:
+          multiple: true
+          options: [sun, mon, tue, wed, thu, fri, sat]
+    at:
+      name: One-off date/time
+      selector: {datetime: {}}
+    rooms:
+      name: Room ids
+      description: Empty = whole home.
+      example: [2, 4]
+      selector: {object: {}}
+    suction:
+      name: Suction
+      selector: {select: {options: [quiet, auto, strong, max]}}
+    water:
+      name: Mop water (0-3)
+      selector: {number: {min: 0, max: 3}}
+    passes:
+      name: Passes
+      selector: {number: {min: 1, max: 2}}
+    enabled:
+      name: Enabled
+      default: true
+      selector: {boolean: {}}
+update_schedule:
+  name: Update schedule
+  description: Change a robot schedule. schedule is the number shown in Home Assistant (1 = first).
+  fields:
+    schedule:
+      name: Schedule number
+      required: true
+      selector: {number: {min: 1, max: 10}}
+    time:
+      name: Time
+      selector: {time: {}}
+    days:
+      name: Days
+      selector:
+        select:
+          multiple: true
+          options: [sun, mon, tue, wed, thu, fri, sat]
+    at:
+      name: One-off date/time
+      selector: {datetime: {}}
+    rooms:
+      name: Room ids
+      selector: {object: {}}
+    suction:
+      name: Suction
+      selector: {select: {options: [quiet, auto, strong, max]}}
+    water:
+      name: Mop water (0-3)
+      selector: {number: {min: 0, max: 3}}
+    passes:
+      name: Passes
+      selector: {number: {min: 1, max: 2}}
+    enabled:
+      name: Enabled
+      selector: {boolean: {}}
+delete_schedule:
+  name: Delete schedule
+  fields:
+    schedule:
+      name: Schedule number
+      required: true
+      selector: {number: {min: 1, max: 10}}
+set_do_not_disturb:
+  name: Set do-not-disturb
+  fields:
+    start:
+      name: Start
+      selector: {time: {}}
+    end:
+      name: End
+      selector: {time: {}}
+    enabled:
+      name: Enabled
+      selector: {boolean: {}}

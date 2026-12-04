@@ -27,5 +27,19 @@ class S8Problem(CoordinatorEntity, BinarySensorEntity):
                 'codes': [f"{a['source']}:{a['code']}" for a in active]}
 
 
+class S8Asleep(CoordinatorEntity, BinarySensorEntity):
+    """On while the robot is dormant: it ignores remote commands until woken physically."""
+    _attr_has_entity_name = True
+    _attr_name = 'Asleep'
+    _attr_unique_id = '360_s8_asleep'
+    _attr_icon = 'mdi:sleep'
+    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+
+    @property
+    def is_on(self):
+        return bool((self.coordinator.data.get('status') or {}).get('asleep'))
+
+
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([S8Problem(hass.data[DOMAIN][entry.entry_id])])
+    c = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([S8Problem(c), S8Asleep(c)])

@@ -1,4 +1,4 @@
-"""S8 read-only sensors; robot commands are intentionally absent."""
+"""S8 sensors (status, consumables, multi-story map, last clean)."""
 from homeassistant.components.sensor import SensorEntity,SensorEntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.helpers.entity import DeviceInfo
@@ -58,5 +58,43 @@ class MaterialSensor(CoordinatorEntity,SensorEntity):
 
 async def async_setup_entry(hass,entry,async_add_entities):
     coord=hass.data[DOMAIN][entry.entry_id]
+    _rename_legacy_entity_ids(hass)
     async_add_entities([S8Sensor(coord,*args) for args in FIELDS]+[
-        MaterialSensor(coord,name) for name in ('filter','mainBrush','sideBrush','sensor')])
+        MaterialSensor(coord,name) for name in ('filter','mainBrush','sideBrush','sensor')]+
+        [LastClean(coord)])
+
+
+def _rename_legacy_entity_ids(hass):
+    """Entity IDs created before the 'multi-story map' naming; rename them once."""
+    from homeassistant.helpers import entity_registry as er
+    reg=er.async_get(hass)
+    for old,new in (('sensor.360_s8_robot_vacuum_active_map','sensor.360_s8_robot_vacuum_active_multi_story_map'),
+                    ('sensor.360_s8_robot_vacuum_saved_floor_count','sensor.360_s8_robot_vacuum_saved_map_count')):
+        if reg.async_get(old) and not reg.async_get(new):
+            reg.async_update_entity(old,new_entity_id=new)
+
+
+class LastClean(CoordinatorEntity,SensorEntity):
+    """Most recent cleaning run recorded by the bridge (local history)."""
+    _attr_has_entity_name=True
+    _attr_name='Last clean'
+    _attr_unique_id='360_s8_last_clean'
+    _attr_device_class='timestamp'
+    _attr_icon='mdi:history'
+    def __init__(self,coordinator):
+        super().__init__(coordinator)
+        self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,'360_s8')},name='360 S8 robot vacuum',manufacturer='360')
+    def _runs(self): return self.coordinator.data.get('history') or []
+    @property
+    def native_value(self):
+        from datetime import datetime,timezone
+        runs=self._runs()
+        return datetime.fromtimestamp(runs[0]['started_at'],timezone.utc) if runs else None
+    @property
+    def extra_state_attributes(self):
+        def fmt(r):
+            return {'started_at':r['started_at'],'ended_at':r['ended_at'],'mode':r['mode'],
+                    'ended_as':r.get('end_mode'),'area_m2':r['area'],
+                    'duration_min':round(r['duration']/60,1) if r['duration'] else None}
+        runs=self._runs()
+        return {'in_progress':bool(runs and runs[0]['ended_at'] is None),'recent_runs':[fmt(r) for r in runs]}

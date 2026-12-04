@@ -78,6 +78,37 @@ class BridgeTests(unittest.TestCase):
         b.STATE.update_status({'mode': 'fullcharge', 'cleanId': OLD})
         self.assertEqual(b.restore_progress()['state'], 'done')
 
+    def _with_fake_proxy(self, fn):
+        proxy = FakeProxy()
+        orig = socket.create_connection
+        socket.create_connection = lambda addr, timeout=None: orig(('127.0.0.1', proxy.port), timeout)
+        try: result = fn()
+        finally: socket.create_connection = orig
+        for _ in range(50):
+            if proxy.received: break
+            threading.Event().wait(0.02)
+        return result, proxy.received
+
+    def test_command_gates(self):
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
+        with self.assertRaisesRegex(PermissionError, 'disabled'): b.send_command('action', 'start', {})
+        b.ENABLE_COMMANDS = True
+        with self.assertRaisesRegex(PermissionError, 'not been verified'): b.send_command('action', 'edge', {})
+        with self.assertRaisesRegex(PermissionError, 'not been verified'): b.send_command('setting', 'suction', {'value': 'max'})
+        with self.assertRaisesRegex(ValueError, 'unknown action'): b.send_command('action', 'selfdestruct', {})
+        with self.assertRaisesRegex(ValueError, 'missing value'): b.send_command('setting', 'led', {})
+        b.STATE.current['link'] = {'robot_connected': False}
+        with self.assertRaisesRegex(ValueError, 'not connected'): b.send_command('action', 'start', {})
+        b.STATE.current['link'] = {'robot_connected': True}
+        sent, raw = self._with_fake_proxy(lambda: b.send_command('action', 'pause', {}))
+        self.assertEqual(json.loads(raw), {'infoType': '21017', 'data': {'cmd': 'pause'}})
+        self.assertTrue(sent['verified'])
+        b.ENABLE_UNVERIFIED = True
+        _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'rooms', {'rooms': [2, 5]}))
+        self.assertEqual(json.loads(raw), {'infoType': '21005', 'data': {'mode': 'areaClean', 'areaId': [2, 5]}})
+        b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
+
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path
         t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,

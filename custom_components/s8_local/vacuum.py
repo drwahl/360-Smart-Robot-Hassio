@@ -1,0 +1,117 @@
+"""Vacuum entity: start / pause / resume / return to dock, plus room cleaning (segments)."""
+import logging
+import aiohttp
+from homeassistant.components.vacuum import (Segment, StateVacuumEntity, VacuumActivity,
+                                             VacuumEntityFeature)
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from . import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+# S8 status "mode" -> HA activity. Seen on the S8: idle, sweep, pause, backcharge,
+# charge, fullcharge, dormant. Others come from the app's status handling.
+ACTIVITY = {
+    'sweep': VacuumActivity.CLEANING, 'clean': VacuumActivity.CLEANING, 'mop': VacuumActivity.CLEANING,
+    'edgeClean': VacuumActivity.CLEANING, 'pointClean': VacuumActivity.CLEANING,
+    'areaClean': VacuumActivity.CLEANING, 'totalClean': VacuumActivity.CLEANING,
+    'pause': VacuumActivity.PAUSED,
+    'backcharge': VacuumActivity.RETURNING,
+    'charge': VacuumActivity.DOCKED, 'fullcharge': VacuumActivity.DOCKED,
+    'idle': VacuumActivity.IDLE, 'dormant': VacuumActivity.IDLE, 'standby': VacuumActivity.IDLE,
+}
+FAN_SPEEDS = ['quiet', 'standard', 'strong', 'max']
+WIND_POWER = {0: 'quiet', 1: 'standard', 2: 'strong', 3: 'max'}  # status windPower (unverified mapping)
+
+
+class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
+    _attr_has_entity_name = True
+    _attr_name = None  # use the device name
+    _attr_unique_id = '360_s8_vacuum'
+    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_fan_speed_list = FAN_SPEEDS
+
+    def _status(self):
+        return (self.coordinator.data.get('status') or {})
+
+    @property
+    def supported_features(self):
+        f = (VacuumEntityFeature.STATE | VacuumEntityFeature.START | VacuumEntityFeature.PAUSE
+             | VacuumEntityFeature.RETURN_HOME | VacuumEntityFeature.STOP | VacuumEntityFeature.MAP
+             | VacuumEntityFeature.SEND_COMMAND)
+        if self._status().get('unverified_enabled'):
+            f |= VacuumEntityFeature.FAN_SPEED | VacuumEntityFeature.CLEAN_SPOT | VacuumEntityFeature.CLEAN_AREA
+        return f
+
+    @property
+    def available(self):
+        s = self._status()
+        return super().available and s.get('commands_enabled', False) and \
+            (s.get('link') or {}).get('robot_connected', False)
+
+    @property
+    def activity(self):
+        st = self._status()
+        if (self.coordinator.data.get('alerts') or {}).get('active'):
+            return VacuumActivity.ERROR
+        return ACTIVITY.get((st.get('status') or {}).get('mode'))
+
+    @property
+    def fan_speed(self):
+        return WIND_POWER.get((self._status().get('status') or {}).get('windPower'))
+
+    @property
+    def extra_state_attributes(self):
+        st = self._status(); s = st.get('status') or {}
+        return {'mode': s.get('mode'), 'sub_mode': s.get('subMode'), 'battery': s.get('elec'),
+                'last_command': st.get('last_command')}
+
+    async def _send(self, path, body=None):
+        try:
+            await self.coordinator.post(path, body or {})
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
+        await self.coordinator.async_request_refresh()
+
+    async def async_start(self):
+        # Resume a paused run rather than starting a new full clean.
+        mode = (self._status().get('status') or {}).get('mode')
+        await self._send('/api/command/resume' if mode == 'pause' else '/api/command/start')
+
+    async def async_pause(self):
+        await self._send('/api/command/pause')
+
+    async def async_stop(self, **kwargs):
+        # The S8 has no separate "stop"; pausing is the app's stop.
+        await self._send('/api/command/pause')
+
+    async def async_return_to_base(self, **kwargs):
+        await self._send('/api/command/dock')
+
+    async def async_clean_spot(self, **kwargs):
+        await self._send('/api/command/spot')
+
+    async def async_set_fan_speed(self, fan_speed, **kwargs):
+        if fan_speed not in FAN_SPEEDS: raise HomeAssistantError(f'unknown fan speed {fan_speed}')
+        await self._send('/api/setting/suction', {'value': fan_speed})
+
+    async def async_get_segments(self):
+        rooms = await self.coordinator.get('/api/rooms')
+        return [Segment(id=str(r['id']), name=r['name']) for r in rooms]
+
+    async def async_clean_segments(self, segment_ids, **kwargs):
+        try: ids = [int(i) for i in segment_ids]
+        except ValueError as exc: raise HomeAssistantError('room ids must be integers') from exc
+        await self._send('/api/command/rooms', {'rooms': ids})
+
+    async def async_send_command(self, command, params=None, **kwargs):
+        """Escape hatch: command 'edge'/'spot'/'rooms'/..., or 'setting:<name>' with params {'value': ...}."""
+        if command.startswith('setting:'):
+            await self._send(f"/api/setting/{command.split(':',1)[1]}", params or {})
+        else:
+            await self._send(f'/api/command/{command}', params or {})
+
+
+async def async_setup_entry(hass, entry, async_add_entities):
+    async_add_entities([S8Vacuum(hass.data[DOMAIN][entry.entry_id])])

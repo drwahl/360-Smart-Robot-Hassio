@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
-          'totalClean', 'appointClean'}  # fallback: status cleanTime increasing
+          'totalClean', 'appointClean', 'pointClean'}  # S8 reports 'sweep' while cleaning
+# Columns added after the first release; applied on startup to existing databases.
+MIGRATIONS = ["ALTER TABLE sessions ADD COLUMN end_mode TEXT"]
 
 
 def decode_block(src: bytes, expected: int) -> bytes:
@@ -188,6 +190,10 @@ class Store:
         path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
+        for stmt in MIGRATIONS:
+            try: self.db.execute(stmt)
+            except sqlite3.OperationalError: pass  # already applied
+        self.db.commit()
         self.current = {}
 
     def put_map(self, data):
@@ -288,25 +294,36 @@ class Store:
     def update_status(self, data):
         old = self.get_state('status')
         self.set_state('status', data)
-        # Robot increments cleanTime during a run. Do not fabricate history from every status tick.
-        idle_modes = {'charge','fullcharge','standby','sleep','idle'}
-        running = (data.get('mode') in ACTIVE or
-                   (bool(old) and data.get('mode') not in idle_modes and
-                    data.get('cleanTime',0) > old.get('cleanTime',0)))
-        latest = self.db.execute('SELECT id,clean_id,mode FROM sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').fetchone()
+        # A run is active while the robot is in a working mode. cleanTime/cleanArea are
+        # the robot's counters for the *current/last* run; they are only trusted if they
+        # moved during the session (otherwise they are stale values from a previous run).
+        idle_modes = {'charge','fullcharge','standby','sleep','idle','dormant'}
+        mode = data.get('mode')
+        latest = self._open_session()
         now = int(time.time()); cid = str(data.get('cleanId') or '')
-        if running and (not latest or (cid and latest[1] and cid != latest[1])):
-            if latest: self.db.execute('UPDATE sessions SET ended_at=? WHERE id=?', (now,latest[0]))
-            self.db.execute('INSERT INTO sessions(started_at,clean_id,mode,map_id) VALUES (?,?,?,?)',
-                            (now,cid,data.get('mode'),self.get_state('map_id').get('map_id')))
-        elif not running and latest and data.get('mode') in ('charge','fullcharge','standby','sleep','idle'):
-            self.db.execute('UPDATE sessions SET ended_at=?,area=?,duration=? WHERE id=?',
-                            (now,data.get('cleanArea'),data.get('cleanTime'),latest[0]))
+        if mode in ACTIVE and not latest:
+            self.db.execute('INSERT INTO sessions(started_at,clean_id,mode,map_id,area,duration) VALUES (?,?,?,?,?,?)',
+                            (now,cid,mode,self.get_state('map_id').get('map_id'),
+                             data.get('cleanArea'),data.get('cleanTime')))
+        elif latest and mode in idle_modes:
+            sid, _, _, start_area, start_time = latest
+            area, dur = data.get('cleanArea'), data.get('cleanTime')
+            # Store the delta only if the counters advanced; NULL means "unknown".
+            area = area if area is not None and start_area is not None and area != start_area else None
+            dur = dur if dur is not None and start_time is not None and dur != start_time else None
+            self.db.execute('UPDATE sessions SET ended_at=?,area=?,duration=?,end_mode=? WHERE id=?',
+                            (now,area,dur,mode,sid))
         self.db.commit()
 
+    def _open_session(self):
+        return self.db.execute('SELECT id,clean_id,mode,area,duration FROM sessions '
+                               'WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').fetchone()
+
     def history(self, limit=50):
-        return [dict(zip(('id','started_at','ended_at','clean_id','mode','area','duration','map_id'),row))
-                for row in self.db.execute('SELECT * FROM sessions ORDER BY id DESC LIMIT ?', (min(int(limit),500),))]
+        cols = ('id','started_at','ended_at','clean_id','mode','area','duration','map_id','end_mode')
+        return [dict(zip(cols,row)) for row in self.db.execute(
+            'SELECT id,started_at,ended_at,clean_id,mode,area,duration,map_id,end_mode FROM sessions '
+            'ORDER BY id DESC LIMIT ?', (min(int(limit),500),))]
 
     def update_material(self, data): self.set_state('material', data)
 

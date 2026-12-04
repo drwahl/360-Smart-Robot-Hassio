@@ -65,6 +65,38 @@ def list_stories():
 
 RESTORE: dict = {'state': 'idle'}  # idle | sent | done | failed
 
+# Robot commands from HA. Opt-in via S8_ENABLE_COMMANDS; settings that were never
+# exercised on the S8 additionally need S8_ENABLE_UNVERIFIED=true.
+ENABLE_COMMANDS = os.environ.get('S8_ENABLE_COMMANDS', '').lower() == 'true'
+ENABLE_UNVERIFIED = os.environ.get('S8_ENABLE_UNVERIFIED', '').lower() == 'true'
+LAST_COMMAND: dict = {}
+
+
+def send_command(kind, name, body):
+    """kind: 'action' or 'setting'. Returns what was sent. Raises ValueError/PermissionError."""
+    import s8_commands as sc
+    if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    if kind == 'action':
+        if name not in sc.ACTIONS: raise ValueError('unknown action')
+        cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'))
+    elif kind == 'setting':
+        if name not in sc.SETTINGS: raise ValueError('unknown setting')
+        if 'value' not in body: raise ValueError('missing value')
+        cmd = sc.settings(name, body['value'])
+    else:
+        raise ValueError('unknown command kind')
+    if not cmd.verified_on_s8 and not ENABLE_UNVERIFIED:
+        raise PermissionError(f'{name} has not been verified on the S8 (set S8_ENABLE_UNVERIFIED=true to try it)')
+    if not STATE.current.get('link', {}).get('robot_connected'):
+        raise ValueError('robot is not connected to the local proxy')
+    with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
+        sock.sendall(json.dumps({'infoType': cmd.infoType, 'data': cmd.data}).encode())
+    LAST_COMMAND.clear()
+    LAST_COMMAND.update(kind=kind, name=name, infoType=cmd.infoType, data=cmd.data,
+                        verified=cmd.verified_on_s8, at=time.time())
+    log.warning('robot command sent: %s %s %s', kind, name, cmd.data)
+    return dict(LAST_COMMAND)
+
 
 def restore_story(clean_id):
     """Send the same changeMap (21025) the app sends, pointing at the proxy-served copy."""
@@ -205,7 +237,10 @@ class API(BaseHTTPRequestHandler):
                                        'active_map':STATE.get_state('map_id').get('map_id'),
                                        'active_story':STATE.active_story(),
                                        'map_restore':restore_progress(),
-                                       'map_restore_enabled':ENABLE_RESTORE})
+                                       'map_restore_enabled':ENABLE_RESTORE,
+                                       'commands_enabled':ENABLE_COMMANDS,
+                                       'unverified_enabled':ENABLE_UNVERIFIED,
+                                       'last_command':LAST_COMMAND or None})
             if path == '/api/stories': return self.reply(200,list_stories())
             if path == '/api/alerts':
                 limit=int(parse_qs(urlsplit(self.path).query).get('limit',['50'])[0])
@@ -221,6 +256,10 @@ class API(BaseHTTPRequestHandler):
             if path == '/api/history':
                 limit=parse_qs(urlsplit(self.path).query).get('limit',['50'])[0]
                 return self.reply(200,STATE.history(limit))
+            if path == '/api/rooms':
+                m = STATE.get_story(STATE.active_story()) or STATE.get_map()
+                if not m: return self.reply(404,{'error':'no map yet'})
+                return self.reply(200,[{'id':r['id'],'name':r['name']} for r in map_metadata(m)['rooms']])
             if path.startswith('/api/maps/') and path.endswith('/revisions'):
                 part=path[len('/api/maps/'):-len('/revisions')].strip('/')
                 if not part.isdigit(): return self.reply(404,{'error':'not found'})
@@ -255,6 +294,17 @@ class API(BaseHTTPRequestHandler):
     def _post_locked(self):
         if not self.auth(): return self.reply(401,{'error':'unauthorized'})
         path=urlsplit(self.path).path
+        if path.startswith('/api/command/') or path.startswith('/api/setting/'):
+            kind='action' if path.startswith('/api/command/') else 'setting'
+            name=path.rsplit('/',1)[1]
+            try:
+                n=min(int(self.headers.get('Content-Length',0) or 0),4096)
+                body=json.loads(self.rfile.read(n) or b'{}') if n else {}
+                if not isinstance(body,dict): raise ValueError('body must be an object')
+                return self.reply(202,send_command(kind,name,body))
+            except PermissionError as e: return self.reply(403,{'error':str(e)})
+            except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
+            except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})
         if path.startswith('/api/stories/') and path.endswith('/name'):
             cid=path[len('/api/stories/'):-len('/name')]
             try:

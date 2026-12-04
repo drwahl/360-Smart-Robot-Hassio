@@ -15,7 +15,7 @@ from datetime import timedelta
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
-PLATFORMS = ['sensor','camera','select','binary_sensor']
+PLATFORMS = ['sensor','camera','select','binary_sensor','vacuum','switch','number','button']
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({vol.Required(CONF_HOST): cv.string, vol.Required(CONF_TOKEN): cv.string})
 }, extra=vol.ALLOW_EXTRA)
@@ -48,7 +48,9 @@ class S8Coordinator(DataUpdateCoordinator):
             maps=await self.get('/api/maps')
             stories=await self.get('/api/stories')
             alerts=await self.get('/api/alerts?limit=10')
-            return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts}
+            history=await self.get('/api/history?limit=10')
+            return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts,
+                    'history':history}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
 

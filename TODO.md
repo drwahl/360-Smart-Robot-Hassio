@@ -20,12 +20,15 @@ Status as of 2026-12-04. Items are roughly in priority order within each section
 
 ## Home Assistant integration
 
-- [ ] **`vacuum` entity**: start, pause, resume, return to dock, using the tested commands (`21005 totalClean`, `21017 pause/continue`, `21012 start`). The bridge currently blocks all robot commands except map restore, so this needs a controlled command endpoint.
-- [ ] Room/zone clean services once tested.
-- [ ] Settings as `select`/`switch`/`number` entities once tested.
-- [ ] Consumable reset buttons (local baseline today).
-- [ ] Cleaning-history sensor/attributes; verify today's test runs were recorded correctly.
-- [ ] Rename leftover entity IDs (`*_active_map`, `*_saved_floor_count`) to match "multi-story map" naming.
+- [x] **`vacuum` entity**: start / pause / resume / return to dock (verified on the S8). Bridge command endpoint `/api/command/<action>`, gated by `S8_ENABLE_COMMANDS`; unverified commands additionally need `S8_ENABLE_UNVERIFIED`.
+- [x] Room cleaning via HA's native segments (`vacuum.clean_area` / `async_clean_segments`, `21005 areaClean`), spot/edge clean buttons, fan speed — **built, unverified on the S8** (hidden until `S8_ENABLE_UNVERIFIED=true`).
+- [x] Settings as `switch`/`number` entities (carpet boost verified; LED, gentle edges, carpet deep clean/recognition, kitchen-last, hallway-twice, volume unverified).
+- [x] Consumable reset buttons (local baseline).
+- [x] Cleaning history: rewritten session tracking (pause/resume/return stay one run; stale robot counters not trusted), `sensor.*_last_clean` with recent runs. Today's 3 test runs corrected.
+- [x] Renamed `*_active_map` → `*_active_multi_story_map`, `*_saved_floor_count` → `*_saved_map_count`.
+- [ ] **Scheduling**: robot reports `timerStatus`; capture the app creating/editing a schedule to get the command format, then add schedule entities/services.
+- [ ] Verify the unverified commands above on the S8 (needs someone present), then flip them to verified.
+- [ ] Zone (rectangle) cleaning (`21032`).
 
 ## Reliability
 

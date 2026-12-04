@@ -67,6 +67,23 @@ class LocalTests(unittest.TestCase):
             s.update_status({'mode':'charge','cleanTime':60,'cleanArea':2,'cleanId':'new'})
             self.assertIsNotNone(s.history()[0]['ended_at'])
 
+    def test_history_matches_real_s8_sequence(self):
+        # Replay of today's real runs: sweep -> pause -> sweep -> pause -> backcharge -> idle,
+        # with cleanTime/cleanArea stuck at stale values from an older run.
+        with tempfile.TemporaryDirectory() as d:
+            s=Store(Path(d)/'state.db')
+            stale={'cleanTime':3534,'cleanArea':66,'cleanId':'SN-1'}
+            for mode in ('idle','sweep','pause','sweep','pause','backcharge','idle','dormant'):
+                s.update_status(dict(stale,mode=mode))
+            h=s.history()
+            self.assertEqual(len(h),1)  # pause/resume/backcharge stay in one run
+            self.assertEqual((h[0]['mode'],h[0]['end_mode']),('sweep','idle'))
+            self.assertIsNone(h[0]['area']); self.assertIsNone(h[0]['duration'])  # stale counters not trusted
+            # A run where the counters do advance records them.
+            s.update_status({'mode':'sweep','cleanTime':0,'cleanArea':0,'cleanId':'SN-2'})
+            s.update_status({'mode':'charge','cleanTime':900,'cleanArea':20,'cleanId':'SN-2'})
+            self.assertEqual((s.history()[0]['duration'],s.history()[0]['area']),(900,20))
+
     def test_stories_keyed_by_clean_id(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/'state.db')
@@ -136,7 +153,14 @@ class LocalTests(unittest.TestCase):
     def test_command_builders_only(self):
         self.assertEqual(settings('auto_boost',False).data,{'cmd':'setAutoBoost','value':0})
         self.assertEqual(movement('dock').data,{'cmd':'start'})
-        self.assertFalse(movement('dock').verified_on_s8)
+        for a in ('start','pause','resume','dock'): self.assertTrue(movement(a).verified_on_s8, a)
+        for a in ('edge','spot'): self.assertFalse(movement(a).verified_on_s8, a)
+        self.assertEqual(movement('rooms',room_ids=[3,1,3]).data,{'mode':'areaClean','areaId':[1,3]})
+        with self.assertRaises(ValueError): movement('rooms',room_ids=[])
+        with self.assertRaises(ValueError): movement('rooms',room_ids=['1'])
+        self.assertEqual(settings('suction','max').infoType,'21022')
         with self.assertRaises(ValueError): settings('suction',0)
+        with self.assertRaises(ValueError): settings('volume',11)
+        with self.assertRaises(ValueError): settings('led',1)
 
 if __name__=='__main__': unittest.main()

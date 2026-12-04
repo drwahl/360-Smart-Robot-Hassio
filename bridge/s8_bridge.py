@@ -90,6 +90,7 @@ def restore_progress():
     if RESTORE.get('state') != 'sent': return dict(RESTORE)
     if STATE.active_story() == RESTORE['target']:
         RESTORE['state'] = 'done'; RESTORE['finished'] = time.time()
+        RESTORE['elapsed'] = round(RESTORE['finished'] - RESTORE['at'])
     elif time.time() - RESTORE['at'] > RESTORE_TIMEOUT:
         RESTORE['state'] = 'failed'; RESTORE['error'] = 'robot did not switch maps in time'
     return dict(RESTORE)

@@ -1,0 +1,220 @@
+"""Offline S8 state store and map renderer. No robot commands or cloud credentials.
+
+Map/zone coordinates are millimetres; grid is raw LZ4 block in row-major order.
+The local reset baseline changes only *displayed* consumable lifetime; it does not
+reset the robot/cloud counter. Back up state.sqlite3 to retain maps and history.
+"""
+import base64
+import hashlib
+import io
+import json
+import sqlite3
+import time
+from pathlib import Path
+from PIL import Image, ImageDraw
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS maps (
+ map_id INTEGER PRIMARY KEY, observed_at INTEGER NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS map_revisions (
+ revision_id INTEGER PRIMARY KEY, map_id INTEGER NOT NULL, observed_at INTEGER NOT NULL,
+ digest TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(map_id,digest)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+ id INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER,
+ clean_id TEXT, mode TEXT, area REAL, duration REAL, map_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS consumables (
+ name TEXT PRIMARY KEY, baseline REAL NOT NULL, reset_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+"""
+ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
+          'totalClean', 'appointClean'}  # fallback: status cleanTime increasing
+
+
+def decode_block(src: bytes, expected: int) -> bytes:
+    """Decode raw LZ4 block with explicit size and offset checks (no lz4 dependency)."""
+    dst = bytearray(); i = 0
+    while i < len(src):
+        token = src[i]; i += 1
+        literal = token >> 4
+        if literal == 15:
+            while True:
+                if i >= len(src): raise ValueError('truncated LZ4 literal length')
+                b = src[i]; i += 1; literal += b
+                if b != 255: break
+        if i + literal > len(src) or len(dst) + literal > expected:
+            raise ValueError('LZ4 literal overflow')
+        dst.extend(src[i:i+literal]); i += literal
+        if i == len(src): break
+        if i + 2 > len(src): raise ValueError('truncated LZ4 offset')
+        offset = src[i] | src[i+1] << 8; i += 2
+        if offset == 0 or offset > len(dst): raise ValueError('invalid LZ4 offset')
+        count = (token & 15) + 4
+        if token & 15 == 15:
+            while True:
+                if i >= len(src): raise ValueError('truncated LZ4 match length')
+                b = src[i]; i += 1; count += b
+                if b != 255: break
+        if len(dst) + count > expected: raise ValueError('LZ4 match overflow')
+        for _ in range(count): dst.append(dst[-offset])
+    if len(dst) != expected: raise ValueError('LZ4 decoded length mismatch')
+    return bytes(dst)
+
+
+def unpack_grid(data: dict) -> bytes:
+    encoded = data['map'].replace(' ', '+')  # captured form-urlencoded '+' may be decoded as space
+    src = base64.b64decode(encoded, validate=True)
+    if len(src) != data['lz4_len']: raise ValueError('LZ4 encoded length mismatch')
+    w, h = int(data['width']), int(data['height'])
+    if not 0 < w*h <= 4_000_000: raise ValueError('invalid map dimensions')
+    return decode_block(src, w*h)
+
+
+def map_metadata(data: dict) -> dict:
+    rooms = []
+    for room in data.get('smartArea', {}).get('value', []):
+        item = {k: v for k, v in room.items() if k not in ('vertexs', 'name')}
+        item['name'] = base64.b64decode(room['name']).decode('utf-8', errors='replace')
+        item['vertexs'] = room['vertexs']
+        rooms.append(item)
+    return {'map_id': data['mapId'], 'width': data['width'], 'height': data['height'],
+            'resolution': data['resolution'], 'rooms': rooms,
+            'zones': data.get('area', []), 'dock': data.get('chargeHandlePos')}
+
+
+def render_map(data: dict, scale: int = 3) -> bytes:
+    w, h = int(data['width']), int(data['height'])
+    grid = unpack_grid(data)
+    palette = {0: (45,45,45), 127: (215,215,215), 255: (255,255,255)}
+    im = Image.new('RGB', (w, h))
+    im.putdata([palette.get(v, (255,0,255)) for v in grid])
+    im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM).resize((w*scale, h*scale), Image.Resampling.NEAREST)
+    draw = ImageDraw.Draw(im, 'RGBA')
+    x0, y0, res = data['x_min'], data['y_min'], data['resolution']
+    def px(pair):
+        x, y = pair
+        return ((x/1000 - x0)/res * scale, (h - (y/1000-y0)/res)*scale)
+    colors = [(230,25,75),(60,180,75),(255,225,25),(0,130,200),
+              (245,130,48),(145,30,180),(70,240,240),(240,50,230),
+              (210,245,60),(250,190,212),(0,128,128),(170,110,40)]
+    for room in data.get('smartArea', {}).get('value', []):
+        points = [px(p) for p in room['vertexs']]
+        if len(points) < 3: continue
+        color = colors[int(room['id']) % len(colors)]
+        draw.polygon(points, fill=color+(60,), outline=color+(255,))
+        cx = sum(p[0] for p in points)/len(points); cy = sum(p[1] for p in points)/len(points)
+        name = base64.b64decode(room['name']).decode('utf-8', errors='replace')
+        draw.text((cx,cy), name, fill=(0,0,0,255))
+    for zone in data.get('area', []):
+        points = [px(p) for p in zone['vertexs'] if p != [0,0]]
+        if len(points) < 2: continue
+        color = (0,75,240,255) if zone['active'] == 'mop' else (240,0,0,255)
+        if zone['active'] == 'line' or len(points) == 2:
+            draw.line(points, fill=color, width=4)
+        elif len(points) >= 3:
+            draw.polygon(points, fill=color[:3]+(65,), outline=color)
+    if data.get('chargeHandlePos'):
+        c, r = data['chargeHandlePos']  # observed grid-cell coordinates
+        x, y = c*scale, (h-r)*scale
+        draw.ellipse((x-5,y-5,x+5,y+5), fill=(0,190,0,255))
+    out = io.BytesIO(); im.save(out, format='PNG'); return out.getvalue()
+
+
+class Store:
+    def __init__(self, path):
+        path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.executescript(SCHEMA)
+        self.current = {}
+
+    def put_map(self, data):
+        unpack_grid(data)  # reject corrupt snapshots
+        now = int(time.time()); payload = json.dumps(data)
+        # Geometry, rooms, and zones determine a revision; path/clean IDs do not.
+        revision_key = {key:data.get(key) for key in ('width','height','resolution','x_min','y_min','map','area','smartArea','chargeHandlePos')}
+        digest = hashlib.sha256(json.dumps(revision_key,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        self.db.execute('INSERT OR IGNORE INTO map_revisions(map_id,observed_at,digest,data) VALUES (?,?,?,?)',
+                        (data['mapId'],now,digest,payload))
+        self.db.execute('INSERT INTO maps VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET observed_at=excluded.observed_at,data=excluded.data',
+                        (data['mapId'], now, payload))
+        self.db.commit()
+
+    def revisions(self, map_id):
+        return [dict(zip(('revision_id','observed_at','digest'),row)) for row in self.db.execute(
+            'SELECT revision_id,observed_at,digest FROM map_revisions WHERE map_id=? ORDER BY revision_id DESC', (map_id,))]
+
+    def get_revision(self, revision_id):
+        row = self.db.execute('SELECT data FROM map_revisions WHERE revision_id=?', (revision_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def maps(self):
+        return [{'map_id': row[0], 'observed_at': row[1],
+                 'rooms': len(json.loads(row[2]).get('smartArea', {}).get('value', []))}
+                for row in self.db.execute('SELECT map_id, observed_at, data FROM maps ORDER BY map_id')]
+
+    def get_map(self, map_id=None):
+        if map_id is None:
+            row = self.db.execute('SELECT data FROM maps ORDER BY observed_at DESC LIMIT 1').fetchone()
+        else:
+            row = self.db.execute('SELECT data FROM maps WHERE map_id=?', (map_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def set_state(self, key, data):
+        self.db.execute('INSERT INTO state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data', (key,json.dumps(data)))
+        self.db.commit()
+        self.current[key] = data
+
+    def get_state(self, key):
+        if key in self.current: return self.current[key]
+        row = self.db.execute('SELECT data FROM state WHERE key=?', (key,)).fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def update_status(self, data):
+        old = self.get_state('status')
+        self.set_state('status', data)
+        # Robot increments cleanTime during a run. Do not fabricate history from every status tick.
+        idle_modes = {'charge','fullcharge','standby','sleep','idle'}
+        running = (data.get('mode') in ACTIVE or
+                   (bool(old) and data.get('mode') not in idle_modes and
+                    data.get('cleanTime',0) > old.get('cleanTime',0)))
+        latest = self.db.execute('SELECT id,clean_id,mode FROM sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').fetchone()
+        now = int(time.time()); cid = str(data.get('cleanId') or '')
+        if running and (not latest or (cid and latest[1] and cid != latest[1])):
+            if latest: self.db.execute('UPDATE sessions SET ended_at=? WHERE id=?', (now,latest[0]))
+            self.db.execute('INSERT INTO sessions(started_at,clean_id,mode,map_id) VALUES (?,?,?,?)',
+                            (now,cid,data.get('mode'),self.get_state('map_id').get('map_id')))
+        elif not running and latest and data.get('mode') in ('charge','fullcharge','standby','sleep','idle'):
+            self.db.execute('UPDATE sessions SET ended_at=?,area=?,duration=? WHERE id=?',
+                            (now,data.get('cleanArea'),data.get('cleanTime'),latest[0]))
+        self.db.commit()
+
+    def history(self, limit=50):
+        return [dict(zip(('id','started_at','ended_at','clean_id','mode','area','duration','map_id'),row))
+                for row in self.db.execute('SELECT * FROM sessions ORDER BY id DESC LIMIT ?', (min(int(limit),500),))]
+
+    def update_material(self, data): self.set_state('material', data)
+
+    def reset_material(self, name):
+        if name not in ('filter','mainBrush','sideBrush','sensor'): raise ValueError('unknown consumable')
+        value = self.get_state('material').get(name+'Consume')
+        if value is None: raise ValueError('no consumable reading yet')
+        self.db.execute('INSERT INTO consumables VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET baseline=excluded.baseline,reset_at=excluded.reset_at',
+                        (name,float(value),int(time.time())))
+        self.db.commit()
+
+    def materials(self):
+        src = self.get_state('material')
+        baseline = {r[0]:r[1] for r in self.db.execute('SELECT name,baseline FROM consumables')}
+        result = {}
+        for name in ('filter','mainBrush','sideBrush','sensor'):
+            total, consumed = src.get(name+'Total'), src.get(name+'Consume')
+            if total is not None and consumed is not None and total > 0:
+                # Robot reports cumulative consumed; locally reset by storing baseline.
+                used = max(0, float(consumed)-baseline.get(name,0))
+                result[name] = {'remaining_percent': round(max(0,100*(1-used/total)),1),
+                                'total': total, 'robot_consumed': consumed,
+                                'local_reset_baseline': baseline.get(name,0)}
+        return result

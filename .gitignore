@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.sqlite3*
+*.db
+*.mitm
+*.pcap
+map20002.json
+*.png
+pushkey.txt
+token
+secrets.yaml
+.env
+certs/
+logs/
+data/

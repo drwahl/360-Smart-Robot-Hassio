@@ -1,0 +1,1 @@
+{"domain":"s8_local","name":"360 S8 Local (read-only)","version":"0.1.0","documentation":"https://github.com/cavefire/cn360-proxy","requirements":[],"dependencies":[],"codeowners":[],"config_flow":true,"iot_class":"local_polling"}

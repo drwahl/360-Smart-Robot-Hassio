@@ -68,6 +68,7 @@ async def async_setup_entry(hass,entry):
 
 
 EVENT_ALERT = f'{DOMAIN}_alert'
+PROBLEM_CATEGORIES = {'stuck','brush','dustbin','sensor','lost'}
 
 
 async def _alert_listener(hass,coordinator):
@@ -92,8 +93,11 @@ async def _alert_listener(hass,coordinator):
             seq=body['seq']
             for a in body['alerts']:
                 hass.bus.async_fire(EVENT_ALERT,{k:a.get(k) for k in ('source','code','category','message','raised_at')})
-                persistent_notification.async_create(hass,a['message'],title='360 S8 robot vacuum',
-                                                     notification_id=f"{DOMAIN}_{a['source']}_{a['code']}")
+                # Every alert is an event (for automations); only real problems become
+                # notifications. Informational notices ("cleaning completed", "dormant") are 'other'/'battery' notices.
+                if a.get('source')!='notice' or a.get('category') in PROBLEM_CATEGORIES:
+                    persistent_notification.async_create(hass,a['message'],title='360 S8 robot vacuum',
+                                                         notification_id=f"{DOMAIN}_{a['source']}_{a['code']}")
             if body['alerts']: await coordinator.async_request_refresh()
         except asyncio.CancelledError:
             raise

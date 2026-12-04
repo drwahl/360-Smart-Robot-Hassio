@@ -144,17 +144,19 @@ def map_metadata(data: dict) -> dict:
 
 
 def render_map(data: dict, scale: int = 3) -> bytes:
+    """Render in the Android app's orientation (confirmed on the S8): grid rows in
+    stored order, x mirrored. Overlays use the same transform; labels drawn upright."""
     w, h = int(data['width']), int(data['height'])
     grid = unpack_grid(data)
     palette = {0: (45,45,45), 127: (215,215,215), 255: (255,255,255)}
     im = Image.new('RGB', (w, h))
     im.putdata([palette.get(v, (255,0,255)) for v in grid])
-    im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM).resize((w*scale, h*scale), Image.Resampling.NEAREST)
+    im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((w*scale, h*scale), Image.Resampling.NEAREST)
     draw = ImageDraw.Draw(im, 'RGBA')
     x0, y0, res = data['x_min'], data['y_min'], data['resolution']
     def px(pair):
         x, y = pair
-        return ((x/1000 - x0)/res * scale, (h - (y/1000-y0)/res)*scale)
+        return ((w - (x/1000 - x0)/res) * scale, ((y/1000 - y0)/res) * scale)
     colors = [(230,25,75),(60,180,75),(255,225,25),(0,130,200),
               (245,130,48),(145,30,180),(70,240,240),(240,50,230),
               (210,245,60),(250,190,212),(0,128,128),(170,110,40)]
@@ -176,7 +178,7 @@ def render_map(data: dict, scale: int = 3) -> bytes:
             draw.polygon(points, fill=color[:3]+(65,), outline=color)
     if data.get('chargeHandlePos'):
         c, r = data['chargeHandlePos']  # observed grid-cell coordinates
-        x, y = c*scale, (h-r)*scale
+        x, y = (w - c)*scale, r*scale
         draw.ellipse((x-5,y-5,x+5,y+5), fill=(0,190,0,255))
     out = io.BytesIO(); im.save(out, format='PNG'); return out.getvalue()
 

@@ -28,6 +28,19 @@ class LocalTests(unittest.TestCase):
         self.assertEqual(len(map_metadata(m)['rooms']),1)
         self.assertTrue(render_map(m).startswith(b'\x89PNG\r\n\x1a\n'))
 
+    def test_render_orientation_matches_app(self):
+        # App orientation (confirmed by user on the S8): stored row order, x mirrored.
+        import io
+        from PIL import Image
+        grid=bytearray([127]*16); grid[0]=0  # wall at stored cell (col 0, row 0)
+        blob=bytes([0xf0,1])+bytes(grid)
+        m=dict(self.map,map=base64.b64encode(blob).decode(),lz4_len=len(blob),smartArea={'value':[]},area=[])
+        m.pop('chargeHandlePos',None)
+        im=Image.open(io.BytesIO(render_map(m,scale=1))).convert('RGB')
+        self.assertEqual(im.getpixel((3,0)),(45,45,45))   # top-right in the app view
+        self.assertNotEqual(im.getpixel((0,0)),(45,45,45))
+        self.assertNotEqual(im.getpixel((3,3)),(45,45,45))
+
     def test_invalid_map(self):
         m=dict(self.map);m['map']=m['map'][:-8]
         with self.assertRaises(ValueError): unpack_grid(m)

@@ -17,9 +17,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 
-from s8_local import Store, map_metadata, render_map
+from s8_local import Store, map_metadata, render_map, load_code_table
 
 STATE = Store(os.environ.get('S8_STATE', str(Path(__file__).with_name('state.sqlite3'))))
+load_code_table(os.environ.get('S8_CODE_TABLE', str(Path(__file__).with_name('error_codes.json'))))
 LOCK = threading.RLock()
 TOKEN_PATH = os.environ.get('S8_TOKEN_FILE')
 TOKEN = Path(TOKEN_PATH).read_text().strip() if TOKEN_PATH else None
@@ -101,12 +102,38 @@ def ingest(msg):
         return _ingest_locked(msg)
 
 
+# Long-poll subscribers (Home Assistant) waiting for new alerts.
+ALERT_COND = threading.Condition()
+ALERT_SEQ = [0]
+ALERT_LOG: list = []  # recent (seq, alert) pairs, bounded
+
+
+def publish_alert(alert):
+    log.warning('robot alert: [%s %s] %s', alert['source'], alert['code'], alert['message'])
+    with ALERT_COND:
+        ALERT_SEQ[0] += 1
+        ALERT_LOG.append((ALERT_SEQ[0], alert)); del ALERT_LOG[:-100]
+        ALERT_COND.notify_all()
+
+
+def wait_alerts(after, timeout):
+    """Return alerts with seq > after, waiting up to timeout seconds for one."""
+    with ALERT_COND:
+        if after > ALERT_SEQ[0]: after = 0  # bridge restarted; resync
+        ALERT_COND.wait_for(lambda: ALERT_SEQ[0] > after, timeout=timeout)
+        return ALERT_SEQ[0], [dict(a, seq=s) for s, a in ALERT_LOG if s > after]
+
+
 def _ingest_locked(msg):
     data = msg.get('data') or msg.get('cache') or {}
     if not isinstance(data, dict): return
     info = data.get('infoType')
     if info == 20001 and isinstance(data.get('data'),dict):
         STATE.update_status(data['data'])
+        for a in STATE.track_status_alerts(data['data']): publish_alert(a)
+    elif info == 20003 and isinstance(data.get('data'),dict):
+        a = STATE.track_notice(data['data'])
+        if a: publish_alert(a)
     elif info == 20002 and isinstance(data.get('data'),dict):
         try:
             STATE.put_map(data['data'])
@@ -156,6 +183,15 @@ class API(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
 
     def do_GET(self):
+        # Long-poll must not hold LOCK (it would block ingest and other requests).
+        if urlsplit(self.path).path == '/api/alerts/wait':
+            if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+            q = parse_qs(urlsplit(self.path).query)
+            try:
+                after = int(q.get('after',['0'])[0]); timeout = min(max(float(q.get('timeout',['30'])[0]),0),55)
+            except ValueError: return self.reply(400,{'error':'bad after/timeout'})
+            seq, alerts = wait_alerts(after, timeout)
+            return self.reply(200,{'seq':seq,'alerts':alerts})
         with LOCK:
             return self._get_locked()
 
@@ -171,6 +207,10 @@ class API(BaseHTTPRequestHandler):
                                        'map_restore':restore_progress(),
                                        'map_restore_enabled':ENABLE_RESTORE})
             if path == '/api/stories': return self.reply(200,list_stories())
+            if path == '/api/alerts':
+                limit=int(parse_qs(urlsplit(self.path).query).get('limit',['50'])[0])
+                return self.reply(200,{'active':STATE.active_alerts(),'history':STATE.alert_history(limit),
+                                       'seq':ALERT_SEQ[0]})
             if path.startswith('/api/stories/') and path.endswith('.png'):
                 cid=path[len('/api/stories/'):-4]
                 m=STATE.get_story(cid)

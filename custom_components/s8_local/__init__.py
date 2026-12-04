@@ -15,7 +15,7 @@ from datetime import timedelta
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
-PLATFORMS = ['sensor','camera','select']
+PLATFORMS = ['sensor','camera','select','binary_sensor']
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({vol.Required(CONF_HOST): cv.string, vol.Required(CONF_TOKEN): cv.string})
 }, extra=vol.ALLOW_EXTRA)
@@ -47,7 +47,8 @@ class S8Coordinator(DataUpdateCoordinator):
             materials=await self.get('/api/materials')
             maps=await self.get('/api/maps')
             stories=await self.get('/api/stories')
-            return {'status':status,'materials':materials,'maps':maps,'stories':stories}
+            alerts=await self.get('/api/alerts?limit=10')
+            return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
 
@@ -62,7 +63,44 @@ async def async_setup_entry(hass,entry):
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
+    entry.async_create_background_task(hass,_alert_listener(hass,coordinator),f'{DOMAIN}_alerts')
     return True
+
+
+EVENT_ALERT = f'{DOMAIN}_alert'
+
+
+async def _alert_listener(hass,coordinator):
+    """Long-poll the bridge and turn robot problems into HA events + notifications.
+
+    Fires `s8_local_alert` with {code, source, category, message} for automations
+    (e.g. notify phones when category == 'stuck').
+    """
+    import asyncio
+    from homeassistant.components import persistent_notification
+    seq=None
+    while True:
+        try:
+            if seq is None:  # start from "now"; don't replay old alerts on HA restart
+                seq=(await coordinator.get('/api/alerts?limit=1'))['seq']
+            session=async_get_clientsession(hass)
+            async with session.get(f'{coordinator.base}/api/alerts/wait?after={seq}&timeout=50',
+                                   headers=coordinator.headers,timeout=aiohttp.ClientTimeout(total=60)) as r:
+                r.raise_for_status(); body=await r.json()
+            if body['seq'] < seq:  # bridge restarted; resync without replay
+                seq=body['seq']; continue
+            seq=body['seq']
+            for a in body['alerts']:
+                hass.bus.async_fire(EVENT_ALERT,{k:a.get(k) for k in ('source','code','category','message','raised_at')})
+                persistent_notification.async_create(hass,a['message'],title='360 S8 robot vacuum',
+                                                     notification_id=f"{DOMAIN}_{a['source']}_{a['code']}")
+            if body['alerts']: await coordinator.async_request_refresh()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # bridge down/restarting: back off, keep listening
+            _LOGGER.debug('alert listener: %s',exc)
+            seq=None
+            await asyncio.sleep(10)
 
 async def async_unload_entry(hass,entry):
     ok=await hass.config_entries.async_unload_platforms(entry,PLATFORMS)

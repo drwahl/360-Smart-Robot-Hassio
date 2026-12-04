@@ -78,6 +78,17 @@ class BridgeTests(unittest.TestCase):
         b.STATE.update_status({'mode': 'fullcharge', 'cleanId': OLD})
         self.assertEqual(b.restore_progress()['state'], 'done')
 
+    def test_alert_long_poll(self):
+        seq0, _ = b.wait_alerts(10**9, 0)  # resync path
+        t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,
+                            'data': {'msg': {'code': 6126, 'message': 'nouse'}}}}))
+        t.start()
+        seq, alerts = b.wait_alerts(seq0, 5)
+        self.assertEqual(seq, seq0 + 1)
+        self.assertEqual([(a['source'], a['code']) for a in alerts], [('notice', 6126)])
+        _, none = b.wait_alerts(seq, 0.1)
+        self.assertEqual(none, [])
+
 
 if __name__ == '__main__':
     unittest.main()

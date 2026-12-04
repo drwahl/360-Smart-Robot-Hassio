@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS story_files (
  clean_id TEXT PRIMARY KEY, md5 TEXT NOT NULL, size INTEGER NOT NULL,
  captured_at INTEGER NOT NULL, blob BLOB NOT NULL
 );
+-- Problems the robot reported (errorState / 20003 notices / inferred). One row per
+-- occurrence; cleared_at is set when the robot stops reporting it.
+CREATE TABLE IF NOT EXISTS alerts (
+ id INTEGER PRIMARY KEY, source TEXT NOT NULL, code INTEGER NOT NULL,
+ category TEXT NOT NULL, message TEXT NOT NULL, raw TEXT,
+ raised_at INTEGER NOT NULL, cleared_at INTEGER
+);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean'}  # fallback: status cleanTime increasing
@@ -99,6 +106,29 @@ def created_from_clean_id(clean_id):
 
 def default_story_name(created):
     return 'Map ' + time.strftime('%Y-%m-%d', time.localtime(created)) if created else 'Map'
+
+
+# Error/notice code table. Populated from evidence (see bridge/error_codes.json);
+# unknown codes still surface as alerts, just with a generic message.
+LOST_CODE = -1
+_CODE_TABLE = {('inferred', LOST_CODE): ('lost', 'Robot lost its map / position (no map loaded)')}
+
+
+def load_code_table(path):
+    """Merge a JSON table [{"source","code","category","meaning"}...] into the lookup."""
+    try: rows = json.loads(Path(path).read_text())
+    except (OSError, ValueError): return 0
+    n = 0
+    for r in rows if isinstance(rows, list) else []:
+        try: _CODE_TABLE[(r['source'], int(r['code']))] = (r.get('category') or 'other', r['meaning']); n += 1
+        except (KeyError, TypeError, ValueError): continue
+    return n
+
+
+def describe_code(source, code):
+    if (source, code) in _CODE_TABLE: return _CODE_TABLE[(source, code)]
+    label = {'errorState': 'Robot error', 'notice': 'Robot notice'}.get(source, 'Robot alert')
+    return 'other', f'{label} {code} (unknown code)'
 
 
 def map_metadata(data: dict) -> dict:
@@ -277,6 +307,66 @@ class Store:
                 for row in self.db.execute('SELECT * FROM sessions ORDER BY id DESC LIMIT ?', (min(int(limit),500),))]
 
     def update_material(self, data): self.set_state('material', data)
+
+    # ---- alerts ("feedback": stuck, brush clogged, lost, ...) ---------------
+    def active_alerts(self):
+        return [dict(zip(('id','source','code','category','message','raised_at'),r)) for r in self.db.execute(
+            'SELECT id,source,code,category,message,raised_at FROM alerts WHERE cleared_at IS NULL ORDER BY id')]
+
+    def alert_history(self, limit=50):
+        return [dict(zip(('id','source','code','category','message','raised_at','cleared_at'),r)) for r in self.db.execute(
+            'SELECT id,source,code,category,message,raised_at,cleared_at FROM alerts ORDER BY id DESC LIMIT ?',
+            (min(int(limit),500),))]
+
+    def _raise(self, source, code, raw=None, now=None):
+        """Open an alert unless the same source/code is already open. Returns new row or None."""
+        if self.db.execute('SELECT 1 FROM alerts WHERE source=? AND code=? AND cleared_at IS NULL',
+                           (source, code)).fetchone():
+            return None
+        category, message = describe_code(source, code)
+        now = now or int(time.time())
+        cur = self.db.execute('INSERT INTO alerts(source,code,category,message,raw,raised_at) VALUES (?,?,?,?,?,?)',
+                              (source, code, category, message, json.dumps(raw) if raw is not None else None, now))
+        self.db.commit()
+        return {'id': cur.lastrowid, 'source': source, 'code': code, 'category': category,
+                'message': message, 'raised_at': now}
+
+    def _clear(self, source, keep=(), now=None):
+        q = 'UPDATE alerts SET cleared_at=? WHERE source=? AND cleared_at IS NULL'
+        args = [now or int(time.time()), source]
+        if keep:
+            q += ' AND code NOT IN (%s)' % ','.join('?'*len(keep)); args += list(keep)
+        n = self.db.execute(q, args).rowcount; self.db.commit(); return n
+
+    def track_status_alerts(self, status, now=None):
+        """errorState is a list of active codes; [0] = OK. Also infer 'lost' (map dropped)."""
+        new = []
+        codes = [int(c) for c in (status.get('errorState') or []) if str(c).lstrip('-').isdigit() and int(c) != 0]
+        for c in codes:
+            a = self._raise('errorState', c, status, now)
+            if a: new.append(a)
+        self._clear('errorState', keep=codes, now=now)
+        # Observed failure mode: after a reboot mid-clean the robot reported cleanId '' and
+        # pos [0,0] (no map loaded / relocation lost). Not an errorState, so infer it.
+        lost = status.get('cleanId') == '' and list(status.get('pos') or []) == [0, 0]
+        if lost:
+            a = self._raise('inferred', LOST_CODE, status, now)
+            if a: new.append(a)
+        else:
+            self._clear('inferred', keep=(), now=now)
+        return new
+
+    def track_notice(self, notice, now=None):
+        """infoType 20003 notification: {"level","code","title","msg":{"code","message"}}."""
+        msg = notice.get('msg') if isinstance(notice.get('msg'), dict) else {}
+        code = msg.get('code', notice.get('code'))
+        try: code = int(code)
+        except (TypeError, ValueError): return None
+        if code == 0: return None
+        a = self._raise('notice', code, notice, now)
+        # Notices are one-shot; close immediately so the same code can fire again later.
+        if a: self.db.execute('UPDATE alerts SET cleared_at=? WHERE id=?', (a['raised_at'], a['id'])); self.db.commit()
+        return a
 
     def reset_material(self, name):
         if name not in ('filter','mainBrush','sideBrush','sensor'): raise ValueError('unknown consumable')

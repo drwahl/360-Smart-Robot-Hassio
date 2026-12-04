@@ -12,6 +12,8 @@ A local state and map/history store for the 360 Smart S8 robot vacuum, paired wi
   - Home Assistant exposes this as `select.<device>_multi_story_map`.
 - Record future cleaning sessions from status transitions. Historical cloud runs are not imported.
 - Track filter, brushes and sensor usage and implement a local reset baseline. This changes **Home Assistant's displayed lifetime only**, not the robot's counter; it does not replace the consumable physically.
+- **Problem alerts.** The bridge watches `errorState` in every status report and `infoType 20003` notices, keeps an alert history (`/api/alerts`), and pushes new ones to Home Assistant over a long-poll (`/api/alerts/wait`, ~instant). It also flags the robot as **lost** when it reports no map and position 0,0 (seen after a mid-clean reboot). HA gets `binary_sensor.<device>_problem`, a persistent notification per alert, and an `s8_local_alert` event (`source`, `code`, `category`, `message`) for automations. Code meanings come from `bridge/error_codes.json`; unknown codes still alert as "unknown code N".
+- Proxy-side changes needed on top of upstream cn360-proxy are in `proxy-patches/` (S8 push redirect, sync envelope fix, reconnects, local map-file capture/serving, TLS-push passthrough).
 - Read-only HA sensors and map camera. The bridge's HTTP API requires a bearer token when bound beyond loopback.
 - Pure command builders for selected settings and movement, explicitly marked unverified; the API returns 405 for all robot commands. No no-go/room editing or floor switching is enabled.
 

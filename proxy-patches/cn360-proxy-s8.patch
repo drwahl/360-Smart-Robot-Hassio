@@ -1,0 +1,578 @@
+diff --git a/python/EchoServer.py b/python/EchoServer.py
+index 32583ac..1c575f5 100644
+--- a/python/EchoServer.py
++++ b/python/EchoServer.py
+@@ -6,6 +6,8 @@ from PacketParser import Server_Packet
+ import logging
+ from socket import socket
+ import os
++import threading
++import time
+ 
+ _LOGGER = logging.getLogger(__name__)
+ _LOGGER.setLevel(os.environ.get('LOG_LEVEL_ECHO', 'INFO').upper())
+@@ -32,6 +34,8 @@ class EchoServer:
+     self._load_product_id()
+     
+     self.cloud_client: TCPSocketClient = None
++    self._cloud_reconnect_lock = threading.Lock()
++    self._reconfiguring_cloud = False
+     self.robot_socket: TCPSocketServer = TCPSocketServer(os.environ.get("LOCAL_PROXY_IP", "0.0.0.0"), int(os.environ.get("ROBOT_PORT", "80")), loggerName="RobotSocketServer")
+     self.robot_socket.add_data_listener(self._handle_robot_data)
+     self.robot_socket.add_connection_listener(self._handle_robot_connection)
+@@ -72,17 +76,20 @@ class EchoServer:
+       _LOGGER.error(f"Error loading product ID: {e}")
+   
+   def set_remote_server(self, host, port) -> None:
+-    """Set the remote server IP and port"""
+-    if self.cloud_client:
+-      _LOGGER.warning(f"Disconnecting from existing server {self.remote_ip}:{self.remote_port}")
+-      self.cloud_client.disconnect()
+-      
+-    self.remote_ip = host
+-    self.remote_port = port
+-    
+-    _LOGGER.info(f"Connecting to remote server {host}:{port}")
+-    self._connect_cloud_server()
+-  
++    """Switch upstream only when it changes; suppress the old socket's reconnect callback."""
++    if (host, port) == (self.remote_ip, self.remote_port) and self.cloud_connected:
++      return
++    self._reconfiguring_cloud = True
++    try:
++      if self.cloud_client:
++        self.cloud_client.disconnect()
++      self.remote_ip, self.remote_port = host, port
++      self.cloud_connected = False
++      _LOGGER.info(f"Connecting proxy to {host}:{port}")
++      self._connect_cloud_server()
++    finally:
++      self._reconfiguring_cloud = False
++
+   def set_push_key(self, push_key: str) -> None:
+     """Set and save the push key"""
+     self.push_key = push_key
+@@ -184,22 +191,32 @@ class EchoServer:
+     else:
+       _LOGGER.warning(f"Disconnected from remote server {self.remote_ip}:{self.remote_port}")
+     self.update_local_control()
+-    
+-  def _connect_cloud_server(self):
++    if not connected and not self._reconfiguring_cloud and self.robot_connected and self.remote_ip:
++      threading.Thread(target=self._reconnect_cloud, daemon=True).start()
++
++  def _reconnect_cloud(self):
++    if not self._cloud_reconnect_lock.acquire(blocking=False):
++      return
+     try:
+-      self.cloud_client = TCPSocketClient(self.remote_ip, self.remote_port, loggerName="CloudSocket")
+-      self.cloud_client.set_data_listener(self._handle_cloud_data)
+-      self.cloud_client.set_connection_listener(self._handle_cloud_connection)
+-      
+-      if not self.cloud_client.connect():
+-        _LOGGER.error(f"Failed to connect to remote server {self.remote_ip}:{self.remote_port}")
+-        raise Exception("Failed to connect to remote server")
+-      
+-      _LOGGER.info(f"Connected to remote server {self.remote_ip}:{self.remote_port}")
+-    except Exception as e:
+-      _LOGGER.error(f"Error connecting to remote server: {e}")
+-      raise
+-    
++      delay = 1
++      while self.robot_connected and not self.cloud_connected and self.remote_ip:
++        time.sleep(delay)
++        try:
++          self._connect_cloud_server()
++        except Exception as e:
++          _LOGGER.warning(f"Cloud reconnect failed: {e}")
++        delay = min(delay * 2, 60)
++    finally:
++      self._cloud_reconnect_lock.release()
++
++  def _connect_cloud_server(self):
++    client = TCPSocketClient(self.remote_ip, self.remote_port, loggerName="CloudSocket")
++    client.set_data_listener(self._handle_cloud_data)
++    client.set_connection_listener(lambda connected: self._handle_cloud_connection(connected) if self.cloud_client is client or self.cloud_client is None else None)
++    self.cloud_client = client
++    if not client.connect():
++      raise ConnectionError(f"Could not connect to {self.remote_ip}:{self.remote_port}")
++
+   def _handle_cloud_data(self, message) -> None:
+     """Handle messages from cloud"""
+     
+@@ -255,6 +272,9 @@ class EchoServer:
+         self._connect_cloud_server()
+     else:
+       _LOGGER.warning("Robot disconnected")
++      if self.cloud_client:
++        self.cloud_client.disconnect()
++      self.cloud_connected = False
+       
+     _LOGGER.info("------------------------------------------------")
+     self.update_local_control()
+diff --git a/python/HttpHandler.py b/python/HttpHandler.py
+index 24a4ce4..313e8fe 100644
+--- a/python/HttpHandler.py
++++ b/python/HttpHandler.py
+@@ -3,12 +3,15 @@ from urllib.parse import parse_qs
+ import logging
+ import json
+ import EchoServer
++import StoryFiles
+ import os
+ 
+ _LOGGER = logging.getLogger(__name__)
+ _LOGGER.setLevel(os.environ.get('LOG_LEVEL_HTTP', 'INFO').upper())
+ 
+ def request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
++    if StoryFiles.request(flow):
++        return
+     if flow.request.path in [
+         "/clean/dev/event",
+         "/clean/cmd/response"
+@@ -20,8 +23,9 @@ def request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+         _handle_ip_request(echo_server, flow)
+     elif "." in flow.request.path.split("/")[-1] and os.environ.get("CACHE_STATIC", "true").lower() == "true":
+         _handle_static_file_request(echo_server, flow)
+-        
++
+ def response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
++    StoryFiles.response(flow)
+     if flow.request.path == "/clean/dev/register":
+         _handle_register_response(echo_server, flow)
+     elif flow.request.path.startswith("/list/get"):
+@@ -32,66 +36,72 @@ def response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+         _handle_sync_response(echo_server, flow)
+     elif "." in flow.request.path.split("/")[-1] and os.environ.get("CACHE_STATIC", "true").lower() == "true":
+         _handle_static_file_response(echo_server, flow)
+-        
+-        
++
++
+ def _handle_register_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     _LOGGER.info(f"Robot got register response: {flow.response.text}")
+     try:
+         json_response = flow.response.json()
+     except ValueError:
+-        _LOGGER.error("Failed to parse JSON response for device register")    
++        _LOGGER.error("Failed to parse JSON response for device register")
+         return
+-    
++
+     if json_response.get("errno") == 0:
+         echo_server.set_push_key(json_response["data"].get("pushKey", echo_server.push_key))
+         echo_server.session_id = json_response["data"].get("sid")
+     else:
+         _LOGGER.error(f"Failed to register with server: {json_response.get('msg', 'Unknown error')}")
+         return
+-    
++
+ def _handle_ip_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     product_id = flow.request.query.get("product", echo_server.product_id)
+     echo_server.set_product_id(int(product_id))
+     _LOGGER.info(f"Robot requesting IP for product ID: {product_id}")
+-    
++
+ def _handle_ip_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     _LOGGER.info(f"Robot got ips for socket connection: {flow.response.text}")
+     text = flow.response.text
+-    
++
+     if "\n" in text:
+         remote = text.split("\n")[0]
+     else:
+         remote = text
+-        
++
+     _LOGGER.info(f"Connecting proxy to {remote}")
++    push_ips = getattr(echo_server, "push_ips", set())
++    for line in text.splitlines():
++        if ":" in line:
++            push_ips.add(line.split(":")[0].strip())
++    echo_server.push_ips = push_ips
++    _LOGGER.info(f"Push server IPs to redirect locally: {sorted(push_ips)}")
+     parts = remote.split(":")
+     if len(parts) == 2:
+         host, port = parts[0], int(parts[1])
+         echo_server.set_remote_server(host, port)
+-        
++
+     ip = os.environ.get("LOCAL_PROXY_IP", "192.168.0.254")
+     port = os.environ.get("ROBOT_PORT", "80")
+-    
++
+     flow.response.set_text(f"{ip}:{port}\n{ip}:{port}")
+     flow.response.headers["Content-Length"] = str(len(flow.response.text))
+     _LOGGER.info(f"Overriding response to: {flow.response.text}")
+-    
++
+ def _handle_update_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     _LOGGER.debug(f"Robot got update response: {flow.response.text}")
+-    
++
+     if os.environ.get("BLOCK_UPDATE", "true").lower() == "true":
+         with open("update.json", "w") as f:
+             f.write(flow.response.text)
+-    
++
+         _LOGGER.warning("Blocking update response")
+         flow.response.set_text(json.dumps({"errorCode": 0,"errorMsg": "成功","result": {"hasNew": 0}}))
+         return
+-    
++
+     _LOGGER.warning("Update response has not been blocked! Your robot may be updated and this could stop working!")
+-    
++
+ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     params = parse_qs(flow.request.text, keep_blank_values=True)
+-        
++
+     data = {
+         "materialStatus": {
+             "filterTotal": int(params.get("filterTotal")[0]),
+@@ -104,7 +114,7 @@ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> Non
+             "sensorConsume": int(params.get("sensorConsume")[0])
+         }
+     }
+-    
++
+     # calculate percentages
+     data["materialStatus"]["percent"] = {
+         "filter": data["materialStatus"]["filterConsume"] / data["materialStatus"]["filterTotal"],
+@@ -112,9 +122,9 @@ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> Non
+         "sideBrush": data["materialStatus"]["sideBrushConsume"] / data["materialStatus"]["sideBrushTotal"],
+         "sensor": data["materialStatus"]["sensorConsume"] / data["materialStatus"]["sensorTotal"]
+     }
+-    
++
+     echo_server.update_local_control(data)
+-    
++
+ def _handle_event_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     params = parse_qs(flow.request.text, keep_blank_values=True)
+ 
+@@ -122,59 +132,67 @@ def _handle_event_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     if not data_list:
+         _LOGGER.warning("No 'data' parameter found in request")
+         return
+-    
++
+     sn_list = params.get("sn")
+     if sn_list and len(sn_list) > 0:
+         echo_server.sn = sn_list[0]
+-    
++
+     data = data_list[0]
+-    
++
+     _LOGGER.debug("Forwarding Roboter event to local control")
+-    
++
+     try:
+         data = json.loads(data)
+     except json.JSONDecodeError:
+         _LOGGER.error("Failed to decode JSON data")
+         return
+-    
+-    echo_server.update_local_control(data)
+-    
+-def _handle_sync_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:    
+-    data = json.loads(flow.response.text)
+-    # set mapIntv, pathIntv, statusIntv to 1
+-    if data.get("errno") == 0:
+-        data = data.get("data", {})
+-        if data.get("setting"):
+-            try:
+-                settings = json.loads(data["setting"])
+-                settings["mapIntv"] = int(os.environ.get("MAP_INTV", 1))
+-                settings["pathIntv"] = int(os.environ.get("PATH_INTV", 1))
+-                settings["statusIntv"] = int(os.environ.get("STATUS_INTV", 1))
+-                data["setting"] = json.dumps(settings)
+-            except json.JSONDecodeError:
+-                _LOGGER.error("Failed to decode JSON settings")
+-        else:
+-            _LOGGER.error("No settings found in sync response")
+-        flow.response.set_text(json.dumps(data))
++
++    if flow.request.path == "/clean/cmd/response":
++        echo_server.update_local_control({"cmd_response": {
++            "taskid": params.get("taskid", [None])[0],
++            "infoType": params.get("infoType", [None])[0],
++            "result": data,
++        }})
+     else:
+-        _LOGGER.error(f"Failed to sync with server: {data.get('errmsg', 'Unknown error')}")
++        echo_server.update_local_control(data)
++
++def _handle_sync_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
++    # S8 fix: never strip the {"errno","errmsg","data"} envelope. Upstream returned only the
++    # inner "data" object, so the robot treated every sync as failed and re-synced every ~3 s.
++    # Only override intervals if explicitly configured.
++    overrides = {k: os.environ.get(e) for k, e in (("mapIntv", "MAP_INTV"), ("pathIntv", "PATH_INTV"), ("statusIntv", "STATUS_INTV"))}
++    overrides = {k: int(v) for k, v in overrides.items() if v not in (None, "")}
++    _LOGGER.debug(f"Robot got sync response: {flow.response.text}")
++    if not overrides:
+         return
+-    
++    try:
++        body = json.loads(flow.response.text)
++        inner = body.get("data") or {}
++        if body.get("errno") != 0 or not inner.get("setting"):
++            return
++        settings = json.loads(inner["setting"])
++        settings.update(overrides)
++        inner["setting"] = json.dumps(settings)
++        body["data"] = inner
++        flow.response.set_text(json.dumps(body, ensure_ascii=False))
++    except (ValueError, TypeError) as e:
++        _LOGGER.error(f"Leaving sync response untouched: {e}")
++
+ def _get_static_file_path(flow: http.HTTPFlow) -> str | None:
+     data_path = os.environ.get("DATA_PATH", os.path.join(os.path.dirname(__file__), "data"))
+     filename = flow.request.pretty_host + "/" + flow.request.path[1:]
+     if not filename:
+         _LOGGER.error("No filename found in request")
+         return None
+-    
++
+     _LOGGER.debug(f"Static file path: {os.path.join(data_path, filename)}")
+     return os.path.join(data_path, filename)
+-    
++
+ def _handle_static_file_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     _LOGGER.debug(f"Robot requesting static file: {flow.request.path}")
+-    
++
+     filepath = _get_static_file_path(flow)
+-    
++
+     if os.path.isfile(filepath):
+         _LOGGER.debug(f"Static file cached: {filepath}")
+         f = open(filepath, "rb")
+@@ -182,13 +200,13 @@ def _handle_static_file_request(echo_server: EchoServer, flow: http.HTTPFlow) ->
+         flow.response = http.Response.make(
+             200, content, {"cached": "true"}
+         )
+-            
++
+ def _handle_static_file_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+     filepath = _get_static_file_path(flow)
+-    
++
+     if flow.response.headers.get("cached", "false") == "true":
+         return
+-    
++
+     _LOGGER.debug(f"Robot got static file response for file: {filepath}")
+     os.makedirs(os.path.dirname(filepath), exist_ok=True)
+     with open(filepath, "w") as f:
+diff --git a/python/StoryFiles.py b/python/StoryFiles.py
+new file mode 100644
+index 0000000..575a437
+--- /dev/null
++++ b/python/StoryFiles.py
+@@ -0,0 +1,80 @@
++"""Multi-story map file capture and local serving for the S8.
++
++On a cloud-initiated changeMap (infoType 21025) the robot downloads an opaque gzip
++blob from Aliyun OSS (`usw-clean-smartiot.oss-*.aliyuncs.com/<cleanId>?...`).
++This module:
++  * captures every such download into STORY_DIR/<cleanId>.gz (+ .md5), and
++  * serves a locally stored copy when the robot requests the reserved local URL
++    https://<OSS host>/<cleanId>?s8local=1, so restore works without 360's OSS.
++The robot already trusts the mitm CA for that host, so we keep HTTPS + real hostname.
++"""
++import hashlib
++import json
++import logging
++import os
++import re
++import time
++from mitmproxy import http
++
++_LOGGER = logging.getLogger(__name__)
++STORY_DIR = os.environ.get("STORY_DIR", "/root/data/stories")
++OSS_HOST = re.compile(r"^[a-z0-9-]+-clean-smartiot\.oss-[a-z0-9-]+\.aliyuncs\.com$")
++CLEAN_ID = re.compile(r"^/([A-Za-z0-9]+-\d{1,12})$")
++
++
++def _match(flow: http.HTTPFlow):
++    if flow.request.method != "GET" or not OSS_HOST.match(flow.request.pretty_host):
++        return None
++    m = CLEAN_ID.match(flow.request.path.split("?", 1)[0])
++    return m.group(1) if m else None
++
++
++def request(flow: http.HTTPFlow) -> bool:
++    """Serve a local copy for local-restore URLs. Returns True if handled."""
++    clean_id = _match(flow)
++    if not clean_id or flow.request.query.get("s8local") != "1":
++        return False
++    path = os.path.join(STORY_DIR, clean_id + ".gz")
++    if not os.path.isfile(path):
++        _LOGGER.error(f"Local story file missing for {clean_id}")
++        flow.response = http.Response.make(404, b"not found")
++        return True
++    blob = open(path, "rb").read()
++    flow.response = http.Response.make(200, blob, {
++        "Content-Type": "application/octet-stream",
++        "ETag": '"' + hashlib.md5(blob).hexdigest().upper() + '"',
++        "X-S8-Local": "1"})
++    _LOGGER.warning(f"Served local story file {clean_id} ({len(blob)} bytes)")
++    return True
++
++
++def response(flow: http.HTTPFlow) -> None:
++    """Capture story files the robot fetches from 360's OSS."""
++    clean_id = _match(flow)
++    if not clean_id or not flow.response or flow.response.status_code != 200:
++        return
++    if flow.response.headers.get("X-S8-Local") == "1":
++        return
++    blob = flow.response.get_content(strict=False) or b""
++    if not blob.startswith(b"\x1f\x8b"):
++        _LOGGER.warning(f"Story download for {clean_id} is not gzip; not stored")
++        return
++    md5 = hashlib.md5(blob).hexdigest()
++    etag = flow.response.headers.get("ETag", "").strip('"').lower()
++    if etag and etag != md5:
++        _LOGGER.error(f"Story download md5 {md5} != ETag {etag}; not stored")
++        return
++    os.makedirs(STORY_DIR, mode=0o700, exist_ok=True)
++    tmp = os.path.join(STORY_DIR, f".{clean_id}.tmp")
++    with open(tmp, "wb") as f:
++        f.write(blob)
++    os.chmod(tmp, 0o600)
++    os.replace(tmp, os.path.join(STORY_DIR, clean_id + ".gz"))
++    # Non-secret sidecar so the (unprivileged) bridge can list restorable stories.
++    meta = os.path.join(STORY_DIR, clean_id + ".json")
++    with open(meta + ".tmp", "w") as f:
++        json.dump({"clean_id": clean_id, "md5": md5, "size": len(blob),
++                   "host": flow.request.pretty_host, "captured_at": int(time.time())}, f)
++    os.chmod(meta + ".tmp", 0o644)
++    os.replace(meta + ".tmp", meta)
++    _LOGGER.warning(f"Captured story file {clean_id} ({len(blob)} bytes, md5 {md5})")
+diff --git a/python/TCPClient.py b/python/TCPClient.py
+index 9e61170..2f1bef6 100644
+--- a/python/TCPClient.py
++++ b/python/TCPClient.py
+@@ -10,7 +10,7 @@ class TCPSocketClient:
+ 
+         self.host: str = host
+         self.port: int = port
+-        self.socket: socket.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++        self.socket: socket.socket | None = None
+         self.running: bool = False
+         self.data_listener = None
+         self.connection_listener = None
+@@ -50,7 +50,7 @@ class TCPSocketClient:
+         """Connect to the server"""
+         try:
+             self.logger.info(f"Connecting to {self.host}:{self.port}")
+-            self.socket.connect((self.host, self.port))
++            self.socket = socket.create_connection((self.host, self.port), timeout=8); self.socket.settimeout(None)
+             self.running = True
+             self.logger.info("Connected successfully")
+             try:
+@@ -64,7 +64,10 @@ class TCPSocketClient:
+             receive_thread.start()
+             return True
+         except Exception as e:
+-            self.logger.exception(f"Connection failed", exc_info=e)
++            self.logger.exception("Connection failed")
++            if self.socket:
++                self.socket.close()
++                self.socket = None
+             return False
+             
+     def _receive_data(self) -> None:
+@@ -95,19 +98,25 @@ class TCPSocketClient:
+         # Only now do we tear everything down
+         self.disconnect()
+         try:
+-            self.connection_listener(True)
++            self.connection_listener(False)
+         except Exception as e:
+             self.logger.error(f"Error in connection listener: {e}")
+     
+     def disconnect(self) -> None:
+         """Disconnect from the server"""
+-        if not self.running:
++        if not self.running and self.socket is None:
+             return
+-            
+         self.logger.info("Disconnecting from server")
+         self.running = False
+         try:
+-            self.socket.close()
++            if self.socket:
++                self.socket.shutdown(socket.SHUT_RDWR)
++        except OSError:
++            pass
++        try:
++            if self.socket:
++                self.socket.close()
++            self.socket = None
+             self.logger.info("Socket closed")
+         except Exception as e:
+             self.logger.error(f"Error closing socket: {e}")
+\ No newline at end of file
+diff --git a/python/mitm.py b/python/mitm.py
+index 798c284..5ac19ca 100644
+--- a/python/mitm.py
++++ b/python/mitm.py
+@@ -29,25 +29,24 @@ class TcpPacketAddon:
+     # Initialize the EchoServer instance
+     self.echo_server = EchoServer()
+       
++  def server_connect(self, data):
++    # The S8 can retain a previously supplied command-server address after reconnecting,
++    # and the cloud rotates among IPs/ports. Avoid a silent local-control bypass.
++    addr = data.server.address
++    # Only the plain-TCP push channel (port 80) is relayed locally. After a reboot the S8
++    # may fall back to a TLS push endpoint on 443; redirecting that to the raw local
++    # listener breaks the handshake and leaves the robot offline, so let it through.
++    if addr and addr[1] == 80 and (addr[0] in getattr(self.echo_server, "push_ips", set())
++                 or addr[0].startswith("101.198.") or addr[0] == "104.192.110.240"):
++      local = (os.environ.get("LOCAL_PROXY_IP", "192.168.0.254"), int(os.environ.get("ROBOT_PORT", "80")))
++      _LOGGER.warning(f"Redirecting S8 push connection {addr} -> {local}")
++      data.server.address = local
++
+   def tcp_start(self, flow: tcp.TCPFlow):
+-    """Robot should only be able to connect to local echo server."""
+     if flow.server_conn.address[0] != os.environ.get("LOCAL_PROXY_IP", "192.168.0.254"):
+-      _LOGGER.warning(f"Robot tried to connect to non-local server: {flow.server_conn.address}")
+-      if flow.killable:
+-        flow.kill()
+-      os.system(f"iptables -A FORWARD -s \"{flow.client_conn.address[0]}\" -d \"{flow.server_conn.address[0]}\" -p tcp --dport \"{flow.server_conn.address[1]}\" -j REJECT")
+-      _LOGGER.warning(f"Blocked connection from {flow.client_conn.address[0]} to {flow.server_conn.address[0]}")
+-      return
+-    
+-  def tcp_message(self, flow: tcp.TCPFlow):
+-    """Clear messages for remote echo server communication."""
+-    if flow.server_conn.address[0] != os.environ.get("LOCAL_PROXY_IP", "192.168.0.254") and flow.messages[-1].content[0:2] == b'\x00\x05':
+-      _LOGGER.warning(f"Robot tried to send messages to non-local server: {flow.server_conn.address}")
+-      if flow.killable:
+-        flow.kill()
+-      flow.messages.clear()
+-      return
+-    
++      _LOGGER.warning(f"Unexpected TCP destination: {flow.server_conn.address} (not injecting commands)")
++      # Never change host firewall rules or break unrelated traffic. HTTPS is handled by mitmproxy.
++
+   def request(self, flow: http.HTTPFlow):
+     """Handle HTTP requests and serve the local CA certificate."""
+     if flow.request.path == "/ca/cacert.pem":
+diff --git a/start.sh b/start.sh
+index c3d7977..125a29a 100755
+--- a/start.sh
++++ b/start.sh
+@@ -6,6 +6,6 @@ PYTHONUNBUFFERED=1 mitmweb \
+      --mode transparent \
+      --listen-port 8080 \
+      --scripts /root/python/mitm.py \
+-     --web-host 0.0.0.0 \
++     --web-host 127.0.0.1 \
+      --web-port 8081 \
+      --no-web-open-browser
+\ No newline at end of file

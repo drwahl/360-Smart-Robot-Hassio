@@ -75,6 +75,41 @@ class LocalTests(unittest.TestCase):
         for bad in ('../etc-1','SN1-abc','SN1','SN 1-12',None,'a/b-1'):
             self.assertFalse(valid_clean_id(bad), bad)
 
+    def test_alerts_from_error_state_and_lost(self):
+        with tempfile.TemporaryDirectory() as d:
+            s=Store(Path(d)/'state.db')
+            ok={'mode':'sweep','errorState':[0],'cleanId':'SN-1','pos':[5,5]}
+            self.assertEqual(s.track_status_alerts(ok,now=1),[])
+            new=s.track_status_alerts(dict(ok,errorState=[7,3]),now=2)
+            self.assertEqual(sorted(a['code'] for a in new),[3,7])
+            self.assertEqual(s.track_status_alerts(dict(ok,errorState=[7,3]),now=3),[])  # no duplicates
+            s.track_status_alerts(dict(ok,errorState=[7]),now=4)                       # 3 cleared
+            self.assertEqual([a['code'] for a in s.active_alerts()],[7])
+            s.track_status_alerts(ok,now=5)
+            self.assertEqual(s.active_alerts(),[])
+            # The real failure: reboot mid-clean -> cleanId '' and pos [0,0]
+            lost=s.track_status_alerts({'mode':'idle','errorState':[0],'cleanId':'','pos':[0,0]},now=6)
+            self.assertEqual([(a['category'],a['code']) for a in lost],[('lost',-1)])
+            s.track_status_alerts(ok,now=7)
+            self.assertEqual(s.active_alerts(),[])
+            self.assertEqual(len(s.alert_history()),3)  # 7, 3, lost
+
+    def test_notice_and_code_table(self):
+        import s8_local
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'codes.json'
+            p.write_text(json.dumps([{'source':'notice','code':6126,'category':'other','meaning':'Test meaning'}]))
+            self.assertEqual(s8_local.load_code_table(p),1)
+            s=Store(Path(d)/'state.db')
+            a=s.track_notice({'level':1,'code':0,'title':'nouse','msg':{'code':6126,'message':'nouse'}},now=1)
+            assert a is not None
+            self.assertEqual((a['code'],a['message']),(6126,'Test meaning'))
+            self.assertEqual(s.active_alerts(),[])  # notices are one-shot
+            self.assertIsNotNone(s.track_notice({'msg':{'code':6126}},now=2))  # can fire again
+            u=s.track_notice({'msg':{'code':4242}},now=3); assert u is not None
+            self.assertIn('unknown code', u['message'])
+            self.assertIsNone(s.track_notice({'msg':{'code':0}}))
+
     def test_local_consumable_reset(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/'state.db')

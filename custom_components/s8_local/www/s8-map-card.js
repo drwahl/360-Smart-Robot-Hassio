@@ -2,6 +2,8 @@
  * 360 S8 map card for Home Assistant (s8_local integration).
  *
  *   type: custom:s8-map-card
+ *   title: Vacuum            # optional
+ *   max_height: 60vh       # optional; map height cap (vh or px). −/＋ on the card adjust it per browser.
  *
  * View: floor plan + rooms, no-go / mop-only zones, virtual walls, dock and robot.
  * Clean: tap rooms to select, then "Clean selected".
@@ -19,7 +21,7 @@ const ZONE_STYLE = {
   wall: { stroke: '#e00000', fill: 'none', label: 'Wall' },
 };
 const SCALE = 2; // must match the bridge's /api/card/floor.png scale
-const CARD_BUILD = '2';
+const CARD_BUILD = '3';
 
 class S8MapCard extends HTMLElement {
   setConfig(config) {
@@ -40,9 +42,13 @@ class S8MapCard extends HTMLElement {
     if (!this._timer && this.isConnected) this._timer = setInterval(() => this._load(), this._config.refresh * 1000);
   }
 
-  disconnectedCallback() { clearInterval(this._timer); clearInterval(this._tick); this._timer = null; }
+  disconnectedCallback() {
+    clearInterval(this._timer); clearInterval(this._tick); this._timer = null;
+    if (this._onWinResize) window.removeEventListener('resize', this._onWinResize);
+  }
   connectedCallback() {
     // Re-attaching (e.g. switching dashboard tabs) restarts polling.
+    if (this._onWinResize) window.addEventListener('resize', this._onWinResize);
     if (this._hass && !this._timer) { this._load(); this._timer = setInterval(() => this._load(), this._config.refresh * 1000); }
   }
   getCardSize() { return 8; }
@@ -121,32 +127,44 @@ class S8MapCard extends HTMLElement {
 
   // ---------- DOM ----------
   _build() {
+    // Layout: header row (title + size buttons), toolbar, status, selection, then the map.
+    // Nothing important sits below the map. The map is fitted to a max height (config
+    // `max_height`, default 60vh) keeping its aspect ratio; −/＋ adjust it and are remembered.
     this.innerHTML = `
       <ha-card>
         <style>
           .s8 { padding: 8px 12px 12px; }
-          .s8 .bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; align-items: center; }
+          .s8 .top { display: flex; align-items: center; gap: 8px; }
+          .s8 .title { font-size: 1.25em; font-weight: 500; flex: 1; }
+          .s8 .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; align-items: center; }
           .s8 button { border: 1px solid var(--divider-color); background: var(--card-background-color);
             color: var(--primary-text-color); border-radius: 6px; padding: 4px 10px; cursor: pointer; font: inherit; }
           .s8 button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
           .s8 button:disabled { opacity: .45; cursor: default; }
-          .s8 .wrap { position: relative; width: 100%; overflow: hidden; border-radius: 6px; background: #ddd; touch-action: none; }
+          .s8 .size button { padding: 2px 9px; }
+          .s8 .stage { display: flex; justify-content: center; }
+          .s8 .wrap { position: relative; overflow: hidden; border-radius: 6px; background: #ddd; touch-action: none;
+            max-width: 100%; }
           .s8 svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-          .s8 img { display: block; width: 100%; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; }
-          .s8 .msg { min-height: 1.3em; font-size: .9em; color: var(--secondary-text-color); margin-top: 6px; }
+          .s8 img { display: block; width: 100%; height: 100%; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; }
+          .s8 .msg { min-height: 1.3em; font-size: .9em; color: var(--secondary-text-color); margin-bottom: 4px; }
           .s8 .err { color: var(--error-color, #c00); }
-          .s8 .sel { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+          .s8 .sel { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap;
+            padding: 6px 8px; border-radius: 6px; background: var(--secondary-background-color); }
+          .s8 .sel:empty { display: none; }
           .s8 input { font: inherit; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--divider-color);
             background: var(--card-background-color); color: var(--primary-text-color); }
-          .s8 .legend { font-size: .8em; color: var(--secondary-text-color); margin-top: 4px; }
+          .s8 .legend { font-size: .8em; color: var(--warning-color, #b36b00); margin-bottom: 4px; }
+          .s8 .legend:empty { display: none; }
         </style>
-        <div class="card-header"></div>
         <div class="s8">
+          <div class="top"><div class="title"></div>
+            <span class="size"><button data-s="-" title="Smaller map">−</button> <button data-s="+" title="Bigger map">＋</button></span></div>
           <div class="bar"></div>
-          <div class="wrap"><img alt=""><svg></svg></div>
-          <div class="sel"></div>
           <div class="msg"></div>
           <div class="legend"></div>
+          <div class="sel"></div>
+          <div class="stage"><div class="wrap"><img alt=""><svg></svg></div></div>
         </div>
       </ha-card>`;
     this.$ = (s) => this.querySelector(s);
@@ -155,11 +173,47 @@ class S8MapCard extends HTMLElement {
     svg.addEventListener('pointermove', (e) => this._move(e));
     svg.addEventListener('pointerup', (e) => this._up(e));
     svg.addEventListener('pointercancel', () => { this._draft = null; this._render(); });
+    this.querySelectorAll('.size button').forEach((b) => b.addEventListener('click', () => this._resize(b.dataset.s)));
+    this._ro = new ResizeObserver(() => this._fit());
+    this._ro.observe(this.$('.stage'));
+    window.addEventListener('resize', this._onWinResize = () => this._fit());
+  }
+
+  // ---------- sizing ----------
+  _sizeKey() { return 's8-map-card-height:' + (this._config.title || ''); }
+
+  _maxHeightPx() {
+    const saved = parseFloat(localStorage.getItem(this._sizeKey()));
+    if (saved > 0) return saved * window.innerHeight / 100;
+    const cfg = String(this._config.max_height || '60vh').trim();
+    const n = parseFloat(cfg);
+    if (cfg.endsWith('vh')) return n * window.innerHeight / 100;
+    return n > 0 ? n : window.innerHeight * 0.6;  // px
+  }
+
+  _resize(dir) {
+    const cur = (this._maxHeightPx() / window.innerHeight) * 100;
+    const next = Math.max(20, Math.min(95, cur + (dir === '+' ? 10 : -10)));
+    localStorage.setItem(this._sizeKey(), String(next));
+    this._fit();
+  }
+
+  _fit() {
+    if (!this._data || !this.$) return;
+    const f = this._data.frame;
+    const aspect = f.width / f.height;
+    const avail = this.$('.stage').clientWidth || this.clientWidth;
+    let w = avail, h = w / aspect;
+    const maxH = this._maxHeightPx();
+    if (h > maxH) { h = maxH; w = h * aspect; }
+    const wrap = this.$('.wrap');
+    wrap.style.width = `${Math.round(w)}px`;
+    wrap.style.height = `${Math.round(h)}px`;
   }
 
   _render() {
     if (!this.$) return;
-    this.$('.card-header').textContent = this._config.title;
+    this.$('.title').textContent = this._config.title;
     const msgEl = this.$('.msg');
     msgEl.textContent = this._err || this._statusText() || this._msg;
     msgEl.className = 'msg' + (this._err ? ' err' : '');
@@ -172,6 +226,7 @@ class S8MapCard extends HTMLElement {
     const svg = this.$('svg');
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     svg.innerHTML = this._svgBody();
+    if (!this.$('.wrap').style.height) this._fit();
     this._renderSelection();
     this.$('.legend').textContent = this._data.asleep
       ? 'Robot is asleep: edits will fail unless auto-wake is on (or press a button on the robot).' : '';

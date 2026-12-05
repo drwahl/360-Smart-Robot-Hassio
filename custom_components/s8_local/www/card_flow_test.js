@@ -1,6 +1,8 @@
 // Logic test for the card's pending-change flow, run in node with a minimal DOM stub.
 const assert = require('assert');
 global.HTMLElement = class { querySelector() { return null; } };
+global.ResizeObserver = class { observe() {} };
+global.localStorage = { _s: {}, getItem(k) { return this._s[k] ?? null; }, setItem(k, v) { this._s[k] = v; } };
 global.customElements = { get: () => null, define: (n, c) => { global.Card = c; } };
 global.window = {};
 global.confirm = () => true; global.prompt = () => '';
@@ -42,6 +44,20 @@ const added = { id: 1, type: 'no_go', points: [[-4262, 1898], [-3167, 1898], [-3
   c._hass.callWS = async (m) => { if (m.type === 's8_local/zone') throw new Error('robot is asleep'); return { story_id: 's', frame, rooms: [], zones: base, snapshots: [] }; };
   await c._zone('add', { zone_type: 'wall', points: [[0, 0], [1000, 0]] });
   assert.strictEqual(c._pending, null); assert.match(c._err, /asleep/);
+  // Sizing: map fits within max_height keeping aspect; −/＋ persist and clamp.
+  global.window.innerHeight = 1000;
+  const wrap = { style: {} };
+  c.$ = (s) => (s === '.wrap' ? wrap : { clientWidth: 1600 });
+  c._config.max_height = '50vh';
+  c._fit();
+  assert.strictEqual(wrap.style.height, '500px');                       // capped by height
+  assert.strictEqual(wrap.style.width, `${Math.round(500 * 400 / 219)}px`); // aspect kept
+  c._resize('-'); assert.strictEqual(wrap.style.height, '400px');
+  for (let i = 0; i < 10; i++) c._resize('-');
+  assert.strictEqual(wrap.style.height, '200px');                       // clamped at 20vh
+  c.$ = (s) => (s === '.wrap' ? wrap : { clientWidth: 300 });
+  localStorage._s = {}; c._fit();
+  assert.strictEqual(wrap.style.width, '300px');                        // narrow screen: width-bound
   clearInterval(c._tick); clearInterval(c._timer);
   console.log('card pending-flow tests: OK');
 })().catch((e) => { console.error(e); process.exit(1); });

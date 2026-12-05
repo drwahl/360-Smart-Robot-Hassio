@@ -26,7 +26,10 @@ Status as of 2026-12-04 (late evening). Items are roughly in priority order with
 - [ ] **Rooms (local)**: serve the robot's `/clean/record/getAreaSetting` from the bridge and send `26100 areaModify` ourselves, so HA can rename rooms and set per-room suction/water/passes without 360. Keep 360's copy in sync or decide the bridge is authoritative.
 - [ ] Split/merge rooms, edit room outlines (format not captured yet).
 - [ ] Zone writes while the robot is asleep: untested (currently gated like other writes).
-- [ ] Home Assistant UI: a map card/panel to pick rooms for cleaning and to draw/edit rooms and zones (in the app's orientation). Evaluate an existing vacuum map card vs. a small custom panel.
+- [x] **Map card** (`custom:s8-map-card`, on TEST → Vacuum): floor plan in app orientation with rooms, zones, walls and dock; draw no-go / no-mop boxes and walls, tap a zone to label or delete, undo; pending overlay with timer until the robot's map confirms; controls above the map; map height capped (default 60vh, −/＋ per browser). Zone labels stored in the bridge. Edits are admin-only.
+- [ ] Map card: room-clean button works once room cleaning is verified on the S8 (see "Verify the built-but-hidden commands").
+- [ ] Map card: show the robot's live position and cleaning path.
+- [ ] Map card: edit room outlines / split / merge (needs the room write format).
 - [ ] Per-room settings (suction, water, passes): supported by the S8 (seen in `getAreaSetting`); part of **Rooms (local)** above.
 
 ## Home Assistant integration
@@ -34,7 +37,7 @@ Status as of 2026-12-04 (late evening). Items are roughly in priority order with
 Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map camera in app orientation, multi-story map select with local restore (verified), problem alerts + notifications + `s8_local_alert` event, error-code table from 360's app, asleep sensor with fail-fast commands, robot schedules (switches + add/update/delete/DND services, write-tested live), settings switches/number, consumable reset buttons, last-clean history sensor, room segments for `vacuum.clean_area`.
 
 - [ ] **Stable schedule identity.** Schedule switches are keyed by position among the robot's schedules; deleting an earlier one shifts the others onto different switches. Key by content instead (or keep an id map in the bridge).
-- [ ] Example dashboard in the README (tile + vacuum commands, map, status, schedules, consumables).
+- [ ] Example dashboard in the README (tile + vacuum commands, map card, status, schedules, consumables).
 - [ ] Consumable reset on the robot itself (see Cloud independence); today the buttons only reset HA's baseline.
 - [ ] Translations / `strings.json` for the config flow and service descriptions.
 - [x] **Names**: device renamed to "Vacuum" via HA's own device name (user-editable, entity ids unchanged); `s8_local.rename_map` names saved maps in the bridge. The 360 app's robot/map names live in the account cloud and aren't visible locally, so they don't sync (by choice).
@@ -65,7 +68,7 @@ Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map ca
 - [ ] Home Assistant add-on running the proxy + bridge inside HAOS (on hold). Move the pfSense policy route target from proxy-host to the HA host.
 - [ ] HACS-installable custom integration (`custom_components/s8_local`), config flow from the UI instead of YAML.
 - [ ] Upstream or vendor the cn360-proxy patch set (`proxy-patches/`).
-- [ ] CI: run `bridge` unit tests (33 tests today).
+- [ ] CI: run `bridge` unit tests (34 today) and the card's node tests (`www/card_*_test.js`).
 - [ ] Publish to GitHub (all commits are local only; re-check for private data before pushing).
 
 ## Known caveats

@@ -41,6 +41,24 @@ class LocalTests(unittest.TestCase):
         self.assertNotEqual(im.getpixel((0,0)),(45,45,45))
         self.assertNotEqual(im.getpixel((3,3)),(45,45,45))
 
+    def test_map_frame_matches_render(self):
+        """The card places overlays with map_frame(); it must agree with render_map's transform."""
+        import io
+        from PIL import Image
+        from s8_local import map_frame
+        m=dict(self.map,smartArea={'value':[]},
+               area=[{'id':0,'active':'forbid','forbidType':'all','vertexs':[[0,0],[50,0],[50,50],[0,50]]}])
+        m.pop('chargeHandlePos',None)
+        f=map_frame(m); s=10
+        def px(x,y): return ((f['width']-(x/1000-f['x_min'])/f['resolution'])*s,((y/1000-f['y_min'])/f['resolution'])*s)
+        # zone covers cell (0,0) -> image top-right cell at scale 10
+        cx,cy=px(25,25)
+        self.assertTrue(f['width']*s-s <= cx <= f['width']*s and 0 <= cy <= s)
+        bare=Image.open(io.BytesIO(render_map(m,scale=s,overlays=False))).convert('RGB')
+        drawn=Image.open(io.BytesIO(render_map(m,scale=s))).convert('RGB')
+        self.assertNotEqual(bare.getpixel((int(cx),int(cy))),drawn.getpixel((int(cx),int(cy))))  # overlay landed there
+        self.assertEqual(bare.size,(f['width']*s,f['height']*s))
+
     def test_invalid_map(self):
         m=dict(self.map);m['map']=m['map'][:-8]
         with self.assertRaises(ValueError): unpack_grid(m)

@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS zone_snapshots (
  id INTEGER PRIMARY KEY, story_id TEXT, map_id INTEGER, taken_at INTEGER NOT NULL,
  reason TEXT, zones TEXT NOT NULL
 );
+-- Friendly zone names (the robot only stores rectN). Keyed by story + zone geometry so a
+-- label follows its zone even if ids are renumbered.
+CREATE TABLE IF NOT EXISTS zone_labels (
+ story_id TEXT NOT NULL, geom TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY(story_id, geom)
+);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean', 'pointClean'}  # S8 reports 'sweep' while cleaning
@@ -150,9 +155,22 @@ def map_metadata(data: dict) -> dict:
             'zones': data.get('area', []), 'dock': data.get('chargeHandlePos')}
 
 
-def render_map(data: dict, scale: int = 3) -> bytes:
+def map_frame(data: dict) -> dict:
+    """Geometry the map card needs to place things on the floor image (app orientation).
+
+    Image pixel (px, py) at scale s, for a point (x, y) in mm:
+        px = (width - (x/1000 - x_min)/resolution) * s
+        py = ((y/1000 - y_min)/resolution) * s
+    """
+    return {'width': int(data['width']), 'height': int(data['height']),
+            'resolution': data['resolution'], 'x_min': data['x_min'], 'y_min': data['y_min'],
+            'mirror_x': True}
+
+
+def render_map(data: dict, scale: int = 3, overlays: bool = True) -> bytes:
     """Render in the Android app's orientation (confirmed on the S8): grid rows in
-    stored order, x mirrored. Overlays use the same transform; labels drawn upright."""
+    stored order, x mirrored. Overlays use the same transform; labels drawn upright.
+    overlays=False gives the bare floor plan for the interactive card."""
     w, h = int(data['width']), int(data['height'])
     grid = unpack_grid(data)
     palette = {0: (45,45,45), 127: (215,215,215), 255: (255,255,255)}
@@ -160,6 +178,8 @@ def render_map(data: dict, scale: int = 3) -> bytes:
     im.putdata([palette.get(v, (255,0,255)) for v in grid])
     im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((w*scale, h*scale), Image.Resampling.NEAREST)
     draw = ImageDraw.Draw(im, 'RGBA')
+    if not overlays:
+        out = io.BytesIO(); im.save(out, format='PNG'); return out.getvalue()
     x0, y0, res = data['x_min'], data['y_min'], data['resolution']
     def px(pair):
         x, y = pair
@@ -178,7 +198,7 @@ def render_map(data: dict, scale: int = 3) -> bytes:
     for zone in data.get('area', []):
         points = [px(p) for p in zone['vertexs'] if p != [0,0]]
         if len(points) < 2: continue
-        color = (0,75,240,255) if zone['active'] == 'mop' else (240,0,0,255)
+        color = (0,75,240,255) if zone.get('forbidType') == 'mop' else (240,0,0,255)
         if zone['active'] == 'line' or len(points) == 2:
             draw.line(points, fill=color, width=4)
         elif len(points) >= 3:
@@ -346,6 +366,25 @@ class Store:
     def get_zone_snapshot(self, sid):
         r = self.db.execute('SELECT story_id,map_id,zones FROM zone_snapshots WHERE id=?', (sid,)).fetchone()
         return {'story_id': r[0], 'map_id': r[1], 'zones': json.loads(r[2])} if r else None
+
+    @staticmethod
+    def zone_geom(points):
+        """Stable key for a zone: its rounded points (robot reports may differ by ~1 mm)."""
+        return json.dumps([[int(round(x / 10)), int(round(y / 10))] for x, y in points])
+
+    def set_zone_label(self, story_id, points, label):
+        label = str(label or '').strip()
+        if len(label) > 48: raise ValueError('label must be at most 48 characters')
+        g = self.zone_geom(points)
+        if label:
+            self.db.execute('INSERT INTO zone_labels VALUES (?,?,?) ON CONFLICT(story_id,geom) DO UPDATE '
+                            'SET label=excluded.label', (story_id, g, label))
+        else:
+            self.db.execute('DELETE FROM zone_labels WHERE story_id=? AND geom=?', (story_id, g))
+        self.db.commit()
+
+    def zone_labels(self, story_id):
+        return {g: l for g, l in self.db.execute('SELECT geom,label FROM zone_labels WHERE story_id=?', (story_id,))}
 
     # ---- alerts ("feedback": stuck, brush clogged, lost, ...) ---------------
     def active_alerts(self):

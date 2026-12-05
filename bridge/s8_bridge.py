@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 
-from s8_local import Store, map_metadata, render_map, load_code_table
+from s8_local import Store, map_metadata, map_frame, render_map, load_code_table
 
 STATE = Store(os.environ.get('S8_STATE', str(Path(__file__).with_name('state.sqlite3'))))
 load_code_table(os.environ.get('S8_CODE_TABLE', str(Path(__file__).with_name('error_codes.json'))))
@@ -277,15 +277,36 @@ def current_zone_map():
     return m
 
 
+def labelled(story_id, zones):
+    """describe() each zone and attach its bridge-side label (if any)."""
+    import s8_zones as sz
+    labels = STATE.zone_labels(story_id)
+    out = []
+    for z in zones:
+        d = sz.describe(z)
+        d['label'] = labels.get(STATE.zone_geom(d['points']))
+        out.append(d)
+    return out
+
+
 def list_zones():
     import s8_zones as sz
     m = current_zone_map()
     return {'map_id': m['mapId'], 'story_id': m.get('cleanId'),
-            'zones': [sz.describe(z) for z in sz.from_map(m.get('area'))],
+            'zones': labelled(m.get('cleanId'), sz.from_map(m.get('area'))),
             'snapshots': STATE.zone_snapshots(m.get('cleanId'))}
 
 
-def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=False, restore=None):
+def label_zone(zone_id, label):
+    import s8_zones as sz
+    m = current_zone_map()
+    z = next((z for z in sz.from_map(m.get('area')) if z['id'] == zone_id), None)
+    if not z: raise ValueError(f'no zone {zone_id}')
+    STATE.set_zone_label(m.get('cleanId'), sz.describe(z)['points'], label)
+    return list_zones()
+
+
+def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=False, restore=None, label=None):
     """Snapshot current zones, write the new full list (app composite 30000), confirm ok."""
     import s8_zones as sz
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
@@ -304,7 +325,9 @@ def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=
         reply = robot_request('30000', sz.write_command(m['mapId'], after), auto_wake=auto_wake)
         if not sz.write_ok(reply):
             raise ValueError(f'robot rejected the zone change: {json.dumps(reply)[:200]}')
-        return {'snapshot': sid, 'zones': [sz.describe(z) for z in after],
+        if op == 'add' and label:
+            STATE.set_zone_label(m.get('cleanId'), sz.describe(after[-1])['points'], label)
+        return {'snapshot': sid, 'zones': labelled(m.get('cleanId'), after),
                 'note': 'the map in Home Assistant updates on the robot\'s next map push'}
 
 
@@ -436,6 +459,22 @@ class API(BaseHTTPRequestHandler):
                                        'last_command':LAST_COMMAND or None})
             if path == '/api/stories': return self.reply(200,list_stories())
             if path == '/api/zones': return self.reply(200,list_zones())
+            if path == '/api/card':
+                # Everything the interactive map card needs in one call.
+                import s8_zones as sz
+                m = current_zone_map()
+                meta = map_metadata(m)
+                status = STATE.get_state('status')
+                return self.reply(200, {
+                    'story_id': m.get('cleanId'), 'map_id': m['mapId'], 'frame': map_frame(m),
+                    'rooms': [{'id': r['id'], 'name': r['name'], 'points': r['vertexs']} for r in meta['rooms']],
+                    'zones': labelled(m.get('cleanId'), sz.from_map(m.get('area'))),
+                    'dock': m.get('chargeHandlePos'),
+                    'robot': {'pos': status.get('pos'), 'phi': status.get('phi'), 'mode': status.get('mode')},
+                    'snapshots': STATE.zone_snapshots(m.get('cleanId'), limit=5)})
+            if path == '/api/card/floor.png':
+                m = current_zone_map()
+                return self.reply(200, render_map(m, scale=2, overlays=False), 'image/png')
             if path == '/api/alerts':
                 limit=int(parse_qs(urlsplit(self.path).query).get('limit',['50'])[0])
                 return self.reply(200,{'active':STATE.active_alerts(),'history':STATE.alert_history(limit),
@@ -495,7 +534,9 @@ class API(BaseHTTPRequestHandler):
                 wake=bool(body.pop('auto_wake',False))
                 if parts == ['add']:
                     return self.reply(200,change_zones('add',kind=body.get('type'),points=body.get('points'),
-                                                       rect=body.get('rect'),auto_wake=wake))
+                                                       rect=body.get('rect'),auto_wake=wake,label=body.get('label')))
+                if len(parts) == 2 and parts[0].isdigit() and parts[1] == 'label':
+                    return self.reply(200,label_zone(int(parts[0]),body.get('label','')))
                 if parts == ['clear']:
                     if body.get('confirm') is not True: raise ValueError('clear needs {"confirm": true}')
                     return self.reply(200,change_zones('clear',auto_wake=wake))

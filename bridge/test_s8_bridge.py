@@ -201,6 +201,17 @@ class BridgeTests(unittest.TestCase):
             b.change_zones('restore', restore=snap)
             self.assertEqual([z['id'] for z in sent[-1][1]['cmds'][0]['data']['value']], [1])
             with self.assertRaisesRegex(ValueError, 'no zone'): b.change_zones('delete', zone_id=42)
+            # Labels: set at add time, attached to the zone, follow its geometry, clearable.
+            r = b.change_zones('add', kind='wall', points=[[100, 100], [900, 100]], label='Dog bowl')
+            self.assertEqual([z['label'] for z in r['zones']], [None, 'Dog bowl'])
+            b.STATE.put_map(dict(m, area=m['area'] + [{'id': 2, 'active': 'line', 'forbidType': 'all',
+                                                       'name': 'rect2', 'vertexs': [[101, 99], [900, 100], [0, 0], [0, 0]]}]))
+            self.assertEqual(b.list_zones()['zones'][1]['label'], 'Dog bowl')  # ~1 mm robot jitter tolerated
+            b.label_zone(1, 'Stairs')
+            self.assertEqual(b.list_zones()['zones'][0]['label'], 'Stairs')
+            b.label_zone(1, '')
+            self.assertIsNone(b.list_zones()['zones'][0]['label'])
+            with self.assertRaisesRegex(ValueError, 'no zone'): b.label_zone(99, 'x')
         finally:
             b.robot_request = orig
             b.ENABLE_COMMANDS = False

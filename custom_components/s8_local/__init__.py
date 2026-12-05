@@ -89,6 +89,8 @@ async def async_setup_entry(hass,entry):
     await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
     entry.async_create_background_task(hass,_alert_listener(hass,coordinator),f'{DOMAIN}_alerts')
     _register_services(hass)
+    from .card import async_setup_card
+    await async_setup_card(hass)
     return True
 
 

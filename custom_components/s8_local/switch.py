@@ -8,9 +8,8 @@ import aiohttp
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 # key, name, status field (None = not reported by the S8 status), verified on S8
 SWITCHES = [
@@ -27,7 +26,7 @@ SWITCHES = [
 class S8Switch(CoordinatorEntity, SwitchEntity):
     _attr_has_entity_name = True
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
 
     def __init__(self, coordinator, key, name, field, verified):
         super().__init__(coordinator)
@@ -73,7 +72,7 @@ class AutoWakeSwitch(SwitchEntity):
     _attr_unique_id = '360_s8_auto_wake'
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = 'mdi:alarm'
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
 
     def __init__(self, entry, coordinator):
         self.entry, self.coordinator = entry, coordinator

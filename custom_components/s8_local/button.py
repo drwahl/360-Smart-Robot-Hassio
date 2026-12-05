@@ -3,11 +3,10 @@ import aiohttp
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN
+from . import DOMAIN, device_info
 
-DEVICE = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+DEVICE = device_info()
 CONSUMABLES = {'filter': 'Filter', 'mainBrush': 'Main brush', 'sideBrush': 'Side brush', 'sensor': 'Sensors'}
 
 

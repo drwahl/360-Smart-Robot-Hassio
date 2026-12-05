@@ -1,8 +1,7 @@
 """Problem indicator: on while the robot reports any active error / is lost."""
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 
 class S8Problem(CoordinatorEntity, BinarySensorEntity):
@@ -10,7 +9,7 @@ class S8Problem(CoordinatorEntity, BinarySensorEntity):
     _attr_name = 'Problem'
     _attr_unique_id = '360_s8_problem'
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
 
     def _active(self):
         return (self.coordinator.data.get('alerts') or {}).get('active') or []
@@ -33,7 +32,7 @@ class S8Asleep(CoordinatorEntity, BinarySensorEntity):
     _attr_name = 'Asleep'
     _attr_unique_id = '360_s8_asleep'
     _attr_icon = 'mdi:sleep'
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
 
     @property
     def is_on(self):

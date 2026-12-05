@@ -16,6 +16,15 @@ from datetime import timedelta
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
 CONF_AUTO_WAKE = 'auto_wake'
+DEFAULT_DEVICE_NAME = '360 S8 robot vacuum'
+
+
+def device_info():
+    """Shared device for every entity. Rename it in HA (Settings → Devices → ✏️); HA keeps
+    that as name_by_user, which overrides this default and survives restarts."""
+    from homeassistant.helpers.device_registry import DeviceInfo
+    return DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name=DEFAULT_DEVICE_NAME,
+                      manufacturer='360', model='S8')
 PLATFORMS = ['sensor','camera','select','binary_sensor','vacuum','switch','number','button']
 CONFIG_SCHEMA = vol.Schema({
     DOMAIN: vol.Schema({vol.Required(CONF_HOST): cv.string, vol.Required(CONF_TOKEN): cv.string})
@@ -55,8 +64,10 @@ class S8Coordinator(DataUpdateCoordinator):
             stories=await self.get('/api/stories')
             alerts=await self.get('/api/alerts?limit=10')
             history=await self.get('/api/history?limit=10')
+            try: zones=await self.get('/api/zones')
+            except aiohttp.ClientResponseError: zones=None  # no map yet
             return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts,
-                    'history':history}
+                    'history':history,'zones':zones}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
 
@@ -138,6 +149,59 @@ def _register_services(hass):
     hass.services.async_register(DOMAIN,'set_do_not_disturb',dnd,schema=vol.Schema({
         vol.Optional('start'):cv.time, vol.Optional('end'):cv.time, vol.Optional('enabled'):cv.boolean}))
 
+    # ---- zones ----
+    def _bridge():
+        for k,v in hass.data[DOMAIN].items():
+            if not k.endswith('_schedule'): return v
+        raise HomeAssistantError('360 S8 not set up')
+
+    async def _zone(path,body):
+        try:
+            r=await _bridge().post(path,body,timeout=60)
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8 zones: {exc.message}') from exc
+        await _bridge().async_request_refresh()
+        return r
+
+    async def add_zone(call):
+        b={'type':call.data['type']}
+        if 'rect' in call.data: b['rect']=call.data['rect']
+        if 'points' in call.data: b['points']=call.data['points']
+        await _zone('/api/zones/add',b)
+    async def delete_zone(call): await _zone(f"/api/zones/{call.data['zone_id']}/delete",{})
+    async def undo_zones(call):
+        snap=call.data.get('snapshot')
+        if snap is None:
+            snaps=((_bridge().data or {}).get('zones') or {}).get('snapshots') or []
+            if not snaps: raise HomeAssistantError('no zone changes to undo')
+            snap=snaps[0]['id']
+        await _zone(f'/api/zones/restore/{snap}',{})
+
+    coord=vol.All(vol.Coerce(int),vol.Range(min=-100000,max=100000))
+    hass.services.async_register(DOMAIN,'add_zone',add_zone,schema=vol.Schema({
+        vol.Required('type'):vol.In(['no_go','no_mop','wall']),
+        vol.Exclusive('rect','shape'):vol.All(cv.ensure_list,[coord],vol.Length(min=4,max=4)),
+        vol.Exclusive('points','shape'):vol.All(cv.ensure_list,[vol.All(cv.ensure_list,[coord],vol.Length(min=2,max=2))])}))
+    hass.services.async_register(DOMAIN,'delete_zone',delete_zone,schema=vol.Schema({
+        vol.Required('zone_id'):vol.All(vol.Coerce(int),vol.Range(min=0))}))
+    hass.services.async_register(DOMAIN,'undo_zone_change',undo_zones,schema=vol.Schema({
+        vol.Optional('snapshot'):vol.All(vol.Coerce(int),vol.Range(min=1))}))
+
+    # ---- saved-map names (kept in the bridge; 360's cloud names are not visible locally) ----
+    async def rename_map(call):
+        stories=(_bridge().data or {}).get('stories') or []
+        target=call.data.get('map')
+        match=[s for s in stories if target in (s['story_id'], s['name'])] if target else \
+              [s for s in stories if s.get('active')]
+        if len(match)!=1: raise HomeAssistantError(f'no single saved map matches {target!r}')
+        try:
+            await _bridge().post(f"/api/stories/{match[0]['story_id']}/name",{'name':call.data['name']})
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
+        await _bridge().async_request_refresh()
+    hass.services.async_register(DOMAIN,'rename_map',rename_map,schema=vol.Schema({
+        vol.Optional('map'):cv.string, vol.Required('name'):vol.All(cv.string,vol.Length(min=1,max=64))}))
+
 
 EVENT_ALERT = f'{DOMAIN}_alert'
 PROBLEM_CATEGORIES = {'stuck','brush','dustbin','sensor','lost'}
@@ -184,6 +248,7 @@ async def async_unload_entry(hass,entry):
         hass.data[DOMAIN].pop(entry.entry_id,None)
         hass.data[DOMAIN].pop(f'{entry.entry_id}_schedule',None)
         if not any(k.endswith('_schedule') for k in hass.data[DOMAIN]):
-            for s in ('add_schedule','update_schedule','delete_schedule','set_do_not_disturb'):
+            for s in ('add_schedule','update_schedule','delete_schedule','set_do_not_disturb',
+                      'add_zone','delete_zone','undo_zone_change','rename_map'):
                 hass.services.async_remove(DOMAIN,s)
     return ok

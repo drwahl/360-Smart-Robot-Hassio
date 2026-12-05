@@ -3,9 +3,8 @@ import aiohttp
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 
 class S8Volume(CoordinatorEntity, NumberEntity):
@@ -18,7 +17,7 @@ class S8Volume(CoordinatorEntity, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
     _attr_icon = 'mdi:volume-high'
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
 
     def _status(self): return self.coordinator.data.get('status') or {}
 

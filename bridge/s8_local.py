@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS alerts (
  category TEXT NOT NULL, message TEXT NOT NULL, raw TEXT,
  raised_at INTEGER NOT NULL, cleared_at INTEGER
 );
+-- Zone list as it was before each bridge-initiated zone write (undo).
+CREATE TABLE IF NOT EXISTS zone_snapshots (
+ id INTEGER PRIMARY KEY, story_id TEXT, map_id INTEGER, taken_at INTEGER NOT NULL,
+ reason TEXT, zones TEXT NOT NULL
+);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean', 'pointClean'}  # S8 reports 'sweep' while cleaning
@@ -326,6 +331,21 @@ class Store:
             'ORDER BY id DESC LIMIT ?', (min(int(limit),500),))]
 
     def update_material(self, data): self.set_state('material', data)
+
+    # ---- zone snapshots (undo) ----------------------------------------------
+    def save_zone_snapshot(self, story_id, map_id, zones, reason=None):
+        cur = self.db.execute('INSERT INTO zone_snapshots(story_id,map_id,taken_at,reason,zones) VALUES (?,?,?,?,?)',
+                              (story_id, map_id, int(time.time()), reason, json.dumps(zones)))
+        self.db.commit(); return cur.lastrowid
+
+    def zone_snapshots(self, story_id, limit=20):
+        return [{'id': r[0], 'taken_at': r[1], 'reason': r[2], 'zones': len(json.loads(r[3]))}
+                for r in self.db.execute('SELECT id,taken_at,reason,zones FROM zone_snapshots WHERE story_id=? '
+                                         'ORDER BY id DESC LIMIT ?', (story_id, limit))]
+
+    def get_zone_snapshot(self, sid):
+        r = self.db.execute('SELECT story_id,map_id,zones FROM zone_snapshots WHERE id=?', (sid,)).fetchone()
+        return {'story_id': r[0], 'map_id': r[1], 'zones': json.loads(r[2])} if r else None
 
     # ---- alerts ("feedback": stuck, brush clogged, lost, ...) ---------------
     def active_alerts(self):

@@ -1,8 +1,7 @@
 """S8 sensors (status, consumables, multi-story map, last clean)."""
 from homeassistant.components.sensor import SensorEntity,SensorEntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers.entity import DeviceInfo
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 FIELDS = [
  ('battery','Battery','elec','%'),
@@ -25,7 +24,7 @@ class S8Sensor(CoordinatorEntity,SensorEntity):
         self._attr_unique_id=f'360_s8_{key}'
         self._attr_name=name
         self._attr_native_unit_of_measurement=unit
-        self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,'360_s8')},name='360 S8 robot vacuum',manufacturer='360')
+        self._attr_device_info=device_info()
         if key=='battery': self._attr_device_class='battery'
     @property
     def native_value(self):
@@ -47,7 +46,7 @@ class MaterialSensor(CoordinatorEntity,SensorEntity):
         self._attr_unique_id=f'360_s8_{name}_remaining'
         self._attr_name=f'{name} remaining'
         self._attr_native_unit_of_measurement='%'
-        self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,'360_s8')},name='360 S8 robot vacuum',manufacturer='360')
+        self._attr_device_info=device_info()
     @property
     def native_value(self): return self.coordinator.data['materials'].get(self.name_key,{}).get('remaining_percent')
     @property
@@ -61,7 +60,27 @@ async def async_setup_entry(hass,entry,async_add_entities):
     _rename_legacy_entity_ids(hass)
     async_add_entities([S8Sensor(coord,*args) for args in FIELDS]+[
         MaterialSensor(coord,name) for name in ('filter','mainBrush','sideBrush','sensor')]+
-        [LastClean(coord)])
+        [LastClean(coord), Zones(coord)])
+
+
+class Zones(CoordinatorEntity,SensorEntity):
+    """Number of no-go zones / mop-only zones / virtual walls; the list (with ids for
+    s8_local.delete_zone) and recent undo snapshots are attributes."""
+    _attr_has_entity_name=True
+    _attr_name='Restricted zones'
+    _attr_unique_id='360_s8_zones'
+    _attr_icon='mdi:vector-square-remove'
+    def __init__(self,coordinator):
+        super().__init__(coordinator)
+        self._attr_device_info=device_info()
+    def _z(self): return self.coordinator.data.get('zones') or {}
+    @property
+    def native_value(self): return len(self._z().get('zones') or [])
+    @property
+    def extra_state_attributes(self):
+        z=self._z()
+        return {'zones':z.get('zones') or [],'undo_snapshots':z.get('snapshots') or [],
+                'units':'millimetres, robot map coordinates'}
 
 
 def _rename_legacy_entity_ids(hass):
@@ -83,7 +102,7 @@ class LastClean(CoordinatorEntity,SensorEntity):
     _attr_icon='mdi:history'
     def __init__(self,coordinator):
         super().__init__(coordinator)
-        self._attr_device_info=DeviceInfo(identifiers={(DOMAIN,'360_s8')},name='360 S8 robot vacuum',manufacturer='360')
+        self._attr_device_info=device_info()
     def _runs(self): return self.coordinator.data.get('history') or []
     @property
     def native_value(self):

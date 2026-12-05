@@ -1,13 +1,12 @@
 """Map snapshot from the locally stored floor plan, not vendor cloud."""
 from homeassistant.components.camera import Camera
-from homeassistant.helpers.entity import DeviceInfo
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 class S8Map(Camera):
     _attr_has_entity_name=True
     _attr_name='Map'
     _attr_unique_id='360_s8_map'
-    _attr_device_info=DeviceInfo(identifiers={(DOMAIN,'360_s8')},name='360 S8 robot vacuum',manufacturer='360')
+    _attr_device_info=device_info()
     def __init__(self,coordinator):
         super().__init__()
         self.coordinator=coordinator

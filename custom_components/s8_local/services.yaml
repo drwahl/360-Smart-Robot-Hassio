@@ -88,3 +88,55 @@ set_do_not_disturb:
     enabled:
       name: Enabled
       selector: {boolean: {}}
+add_zone:
+  name: Add restricted zone
+  description: >-
+    Add a no-go zone, mop-only no-go zone, or virtual wall on the robot's active map.
+    Coordinates are millimetres in the robot's map frame (see the Restricted zones sensor
+    for existing zones). The previous zone list is saved for undo.
+  fields:
+    type:
+      name: Type
+      required: true
+      selector: {select: {options: [no_go, no_mop, wall]}}
+    rect:
+      name: Rectangle [x1, y1, x2, y2]
+      description: Two opposite corners (no_go / no_mop).
+      example: [-2675, 3808, -675, 5808]
+      selector: {object: {}}
+    points:
+      name: Points
+      description: Wall = two points [[x1, y1], [x2, y2]]; zone = four corners.
+      example: [[-5304, 2741], [-3304, 2741]]
+      selector: {object: {}}
+delete_zone:
+  name: Delete restricted zone
+  fields:
+    zone_id:
+      name: Zone id
+      description: From the Restricted zones sensor's zones attribute.
+      required: true
+      selector: {number: {min: 0, max: 64}}
+undo_zone_change:
+  name: Undo zone change
+  description: Restore the zone list from before the last change made from Home Assistant (or a given snapshot).
+  fields:
+    snapshot:
+      name: Snapshot id
+      selector: {number: {min: 1, max: 100000}}
+rename_map:
+  name: Rename saved map
+  description: >-
+    Name a saved (multi-story) map in Home Assistant. Names are kept by the local bridge;
+    they do not sync with the 360 app.
+  fields:
+    map:
+      name: Map
+      description: Current name or id of the map. Leave empty for the map in use.
+      example: Map 2023-11-01
+      selector: {text: {}}
+    name:
+      name: New name
+      required: true
+      example: Downstairs
+      selector: {text: {}}

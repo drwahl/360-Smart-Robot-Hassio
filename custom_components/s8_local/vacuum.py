@@ -4,9 +4,8 @@ import aiohttp
 from homeassistant.components.vacuum import (Segment, StateVacuumEntity, VacuumActivity,
                                              VacuumEntityFeature)
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,7 +28,7 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
     _attr_has_entity_name = True
     _attr_name = None  # use the device name
     _attr_unique_id = '360_s8_vacuum'
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
     _attr_fan_speed_list = FAN_SPEEDS
 
     def _status(self):

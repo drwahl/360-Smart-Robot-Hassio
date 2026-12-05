@@ -4,12 +4,11 @@ from datetime import timedelta
 import aiohttp
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 _LOGGER = logging.getLogger(__name__)
-DEVICE = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+DEVICE = device_info()
 
 
 class ScheduleCoordinator(DataUpdateCoordinator):

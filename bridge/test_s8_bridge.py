@@ -167,6 +167,51 @@ class BridgeTests(unittest.TestCase):
         b.STATE.update_status({'mode': 'idle', 'cleanId': NEW})
         b.ENABLE_COMMANDS = False
 
+    def test_zone_write_snapshot_and_restore(self):
+        import base64, s8_zones as sz
+        grid = bytes([127] * 16); blob = bytes([0xf0, 1]) + grid
+        story = 'SN1-1600000300'
+        m = {'mapId': 9, 'cleanId': story, 'width': 4, 'height': 4, 'resolution': 0.05, 'x_min': 0.0,
+             'y_min': 0.0, 'lz4_len': len(blob), 'map': base64.b64encode(blob).decode(),
+             'smartArea': {'value': []},
+             'area': [{'mapId': 9, 'name': 'rect1', 'id': 1, 'tag': 'tag1', 'active': 'forbid',
+                       'forbidType': 'all', 'mode': 'default',
+                       'vertexs': [[-8332, 6241], [-11271, 6241], [-11271, 6586], [-8332, 6586]]}]}
+        b.STATE.put_map(m)
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': story})
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.ENABLE_COMMANDS = True
+        sent = []
+        orig = b.robot_request
+
+        def fake_request(info, data, timeout=45, auto_wake=False):
+            sent.append((info, data))
+            return {'cmds': [{'message': 'ok', 'infoType': 21003, 'data': {}},
+                             {'message': 'ok', 'infoType': 21023, 'data': {}}], 'fastCmds': [21003, 21023]}
+        b.robot_request = fake_request
+        try:
+            r = b.change_zones('add', kind='no_mop', rect=[0, 0, 2000, 2000])
+            self.assertEqual([z['type'] for z in r['zones']], ['no_go', 'no_mop'])
+            info, cmd = sent[-1]
+            self.assertEqual(info, '30000')
+            self.assertEqual(cmd['cmds'][1]['data']['cleanId'], [-1, 1, 2])
+            snap = r['snapshot']
+            self.assertEqual(b.list_zones()['snapshots'][0]['id'], snap)
+            # Undo: restore writes back the pre-change list exactly
+            b.change_zones('restore', restore=snap)
+            self.assertEqual([z['id'] for z in sent[-1][1]['cmds'][0]['data']['value']], [1])
+            with self.assertRaisesRegex(ValueError, 'no zone'): b.change_zones('delete', zone_id=42)
+        finally:
+            b.robot_request = orig
+            b.ENABLE_COMMANDS = False
+        # robot says no -> error, not silent success
+        b.ENABLE_COMMANDS = True
+        b.robot_request = lambda *a, **k: {'cmds': [{'message': 'fail', 'infoType': 21003}]}
+        try:
+            with self.assertRaisesRegex(ValueError, 'rejected'): b.change_zones('clear')
+        finally:
+            b.robot_request = orig; b.ENABLE_COMMANDS = False
+
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path
         t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,

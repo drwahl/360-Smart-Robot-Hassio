@@ -87,6 +87,7 @@ ASLEEP_MESSAGE = ('robot is asleep (it sleeps when idle off the charger); press 
                   'put it on the dock, or enable auto-wake, then try again')
 WAKES_ROBOT = {'21005', '21012'}           # start, dock: wake the robot themselves
 WORKS_ASLEEP = {'21002', '21019', '21017'}  # schedule read, wifi info, pause
+# '30000' composites are gated too (zone writes); untested while dormant.
 WAKE_TIMEOUT = 60
 WAKE_LOCK = threading.Lock()
 
@@ -265,6 +266,48 @@ def change_schedule(op, index=None, body=None, auto_wake=False):
 SCHEDULE_WRITE_LOCK = threading.Lock()
 
 
+# ---- no-go zones / mop-only zones / virtual walls ------------------------------
+ZONE_LOCK = threading.Lock()
+
+
+def current_zone_map():
+    """The active map's latest 20002 push (zones live in its `area`)."""
+    m = STATE.get_story(STATE.active_story()) or STATE.get_map()
+    if not m: raise ValueError('no map from the robot yet')
+    return m
+
+
+def list_zones():
+    import s8_zones as sz
+    m = current_zone_map()
+    return {'map_id': m['mapId'], 'story_id': m.get('cleanId'),
+            'zones': [sz.describe(z) for z in sz.from_map(m.get('area'))],
+            'snapshots': STATE.zone_snapshots(m.get('cleanId'))}
+
+
+def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=False, restore=None):
+    """Snapshot current zones, write the new full list (app composite 30000), confirm ok."""
+    import s8_zones as sz
+    if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    with ZONE_LOCK:
+        m = current_zone_map()
+        before = sz.from_map(m.get('area'))
+        if restore is not None:
+            snap = STATE.get_zone_snapshot(restore)
+            if not snap or snap['story_id'] != m.get('cleanId'):
+                raise ValueError('no such snapshot for the active map')
+            after = snap['zones']
+        else:
+            after = sz.apply(before, op, zone_id=zone_id, kind=kind, points=points, rect=rect)
+        sid = STATE.save_zone_snapshot(m.get('cleanId'), m['mapId'], before, reason=op if restore is None else f'restore {restore}')
+        log.warning('zones %s id=%s kind=%s -> %d zones (snapshot %s)', op, zone_id, kind, len(after), sid)
+        reply = robot_request('30000', sz.write_command(m['mapId'], after), auto_wake=auto_wake)
+        if not sz.write_ok(reply):
+            raise ValueError(f'robot rejected the zone change: {json.dumps(reply)[:200]}')
+        return {'snapshot': sid, 'zones': [sz.describe(z) for z in after],
+                'note': 'the map in Home Assistant updates on the robot\'s next map push'}
+
+
 def schedule_view(data=None):
     import s8_schedule as ss
     data = data or SCHEDULE_CACHE
@@ -392,6 +435,7 @@ class API(BaseHTTPRequestHandler):
                                        'unverified_enabled':ENABLE_UNVERIFIED,
                                        'last_command':LAST_COMMAND or None})
             if path == '/api/stories': return self.reply(200,list_stories())
+            if path == '/api/zones': return self.reply(200,list_zones())
             if path == '/api/alerts':
                 limit=int(parse_qs(urlsplit(self.path).query).get('limit',['50'])[0])
                 return self.reply(200,{'active':STATE.active_alerts(),'history':STATE.alert_history(limit),
@@ -441,6 +485,29 @@ class API(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path.startswith('/api/command/') or path.startswith('/api/setting/'):
             return self._command(path)
+        if path.startswith('/api/zones/'):  # robot round-trip: no LOCK
+            if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+            parts = path.split('/')[3:]  # add | <id>/delete | clear | restore/<snapshot>
+            try:
+                n=min(int(self.headers.get('Content-Length',0) or 0),8192)
+                body=json.loads(self.rfile.read(n) or b'{}') if n else {}
+                if not isinstance(body,dict): raise ValueError('body must be an object')
+                wake=bool(body.pop('auto_wake',False))
+                if parts == ['add']:
+                    return self.reply(200,change_zones('add',kind=body.get('type'),points=body.get('points'),
+                                                       rect=body.get('rect'),auto_wake=wake))
+                if parts == ['clear']:
+                    if body.get('confirm') is not True: raise ValueError('clear needs {"confirm": true}')
+                    return self.reply(200,change_zones('clear',auto_wake=wake))
+                if len(parts) == 2 and parts[0].isdigit() and parts[1] == 'delete':
+                    return self.reply(200,change_zones('delete',zone_id=int(parts[0]),auto_wake=wake))
+                if len(parts) == 2 and parts[0] == 'restore' and parts[1].isdigit():
+                    return self.reply(200,change_zones('restore',restore=int(parts[1]),auto_wake=wake))
+                return self.reply(404,{'error':'not found'})
+            except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
+            except PermissionError as e: return self.reply(403,{'error':str(e)})
+            except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
+            except (TimeoutError,OSError) as e: return self.reply(503,{'error':str(e)})
         if path.startswith('/api/schedule/'):  # blocks on robot round-trips: no LOCK
             if not self.auth(): return self.reply(401,{'error':'unauthorized'})
             parts = path.split('/')[3:]  # add | <index>/update | <index>/delete | dnd

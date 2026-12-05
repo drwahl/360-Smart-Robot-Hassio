@@ -3,9 +3,8 @@ import logging
 import aiohttp
 from homeassistant.components.select import SelectEntity
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN
+from . import DOMAIN, device_info
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -15,7 +14,7 @@ class S8MapSelect(CoordinatorEntity, SelectEntity):
     _attr_name = 'Multi-story map'
     _attr_unique_id = '360_s8_multi_story_map'
     _attr_icon = 'mdi:layers-outline'
-    _attr_device_info = DeviceInfo(identifiers={(DOMAIN, '360_s8')}, name='360 S8 robot vacuum', manufacturer='360')
+    _attr_device_info = device_info()
 
     def _stories(self):
         return self.coordinator.data.get('stories') or []

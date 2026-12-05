@@ -1,10 +1,11 @@
 # TODO
 
-Status as of 2026-12-04 (evening). Items are roughly in priority order within each section.
+Status as of 2026-12-04 (late evening). Items are roughly in priority order within each section.
 
 ## Needs someone at the robot
 
-- [ ] **Capture an app map edit** (blocks map editing below). In the 360 app, rename a room to "Test" and back; optionally add a no-go zone and delete it. The proxy records the traffic; we then extract the room/zone write command(s).
+- [x] **Capture an app map edit.** Zones go straight to the robot (`30000` composite `21003` zone list + `21023` enabled ids). Room renames and per-room suction/water/passes are saved in 360's cloud: the robot gets `26100 areaModify` and fetches `/clean/record/getAreaSetting` through the proxy.
+- [ ] **Rename "Test" back to "Room 11"** (left over from the capture; the app's last edits landed out of order).
 - [x] **Remote wake.** No dedicated wake command exists. While dormant the robot answers reads (schedule, Wi-Fi) and pause, ignores settings, and is woken by start (~19-30 s) or dock (also queues a return-to-dock). Start/dock now pass through while asleep; settings/schedule writes either fail fast or, with `switch.*_auto_wake` on, wake it with start then pause first (live-tested: 30.5 s, setting accepted).
 - [ ] **Auto-wake movement.** Confirm how far the robot moves during the ~2 s between waking and the pause; if it's noticeable, try sending pause earlier (as soon as the start ack arrives) or test whether dock-then-stop wakes it with less movement.
 - [ ] Test a schedule write (`21001`) while dormant; if the robot accepts it, drop the auto-wake requirement for schedule changes.
@@ -20,10 +21,13 @@ Status as of 2026-12-04 (evening). Items are roughly in priority order within ea
 
 ## Map editing
 
-- [ ] Decode the room/zone write format from the app capture above.
-- [ ] Bridge API: rename room, split/merge rooms, edit room outline, add/remove no-go zone, virtual wall, mop-only zone. Snapshot the map (story file + 20002 data) before every write; one-click undo.
+- [x] Decode the room/zone write format from the app capture.
+- [x] **Zones**: add/delete/clear no-go, mop-only no-go and virtual walls (`/api/zones`, `s8_local.add_zone` / `delete_zone` / `undo_zone_change`, `sensor.*_restricted_zones`). Snapshot before every write; undo restores it. Live-tested: robot ok, map push showed the zone after 27 s, undo restored the original.
+- [ ] **Rooms (local)**: serve the robot's `/clean/record/getAreaSetting` from the bridge and send `26100 areaModify` ourselves, so HA can rename rooms and set per-room suction/water/passes without 360. Keep 360's copy in sync or decide the bridge is authoritative.
+- [ ] Split/merge rooms, edit room outlines (format not captured yet).
+- [ ] Zone writes while the robot is asleep: untested (currently gated like other writes).
 - [ ] Home Assistant UI: a map card/panel to pick rooms for cleaning and to draw/edit rooms and zones (in the app's orientation). Evaluate an existing vacuum map card vs. a small custom panel.
-- [ ] Per-room settings (suction, water, passes) if the S8 supports them.
+- [ ] Per-room settings (suction, water, passes): supported by the S8 (seen in `getAreaSetting`); part of **Rooms (local)** above.
 
 ## Home Assistant integration
 
@@ -33,6 +37,10 @@ Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map ca
 - [ ] Example dashboard in the README (tile + vacuum commands, map, status, schedules, consumables).
 - [ ] Consumable reset on the robot itself (see Cloud independence); today the buttons only reset HA's baseline.
 - [ ] Translations / `strings.json` for the config flow and service descriptions.
+- [x] **Names**: device renamed to "Vacuum" via HA's own device name (user-editable, entity ids unchanged); `s8_local.rename_map` names saved maps in the bridge. The 360 app's robot/map names live in the account cloud and aren't visible locally, so they don't sync (by choice).
+- [ ] Test `s8_local.rename_map` from HA.
+- [ ] The robot gets a new map id (`cleanId`) after re-mapping (e.g. `…1600000300`), so the multi-story list grows with stale entries. Decide how to merge or hide superseded maps.
+- [ ] Integration icon / brand (deferred).
 
 ## Reliability
 
@@ -57,7 +65,7 @@ Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map ca
 - [ ] Home Assistant add-on running the proxy + bridge inside HAOS (on hold). Move the pfSense policy route target from proxy-host to the HA host.
 - [ ] HACS-installable custom integration (`custom_components/s8_local`), config flow from the UI instead of YAML.
 - [ ] Upstream or vendor the cn360-proxy patch set (`proxy-patches/`).
-- [ ] CI: run `bridge` unit tests (27 tests today).
+- [ ] CI: run `bridge` unit tests (33 tests today).
 - [ ] Publish to GitHub (all commits are local only; re-check for private data before pushing).
 
 ## Known caveats
@@ -66,4 +74,5 @@ Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map ca
 - Cleaning history starts from when the bridge began running; old cloud history is not imported (by choice).
 - The 360 app's "in use" map label can lag after a local map restore.
 - While asleep (idle off the charger) the robot ignores settings; start/dock wake it. Auto-wake (off by default) wakes it with start then pause, so it may move briefly.
+- Room names and per-room settings are still edited through the 360 app (cloud) until **Rooms (local)** lands.
 - Schedule weekday numbering assumes 0 = Sunday (matches the app's "every day" lists; not yet confirmed with a single-day schedule).

@@ -2,7 +2,7 @@
  * 360 S8 map card for Home Assistant (s8_local integration).
  *
  *   type: custom:s8-map-card
- *   title: Vacuum            # optional
+ *   title: Vacuum          # optional
  *   max_height: 60vh       # optional; map height cap (vh or px). −/＋ on the card adjust it per browser.
  *
  * View: floor plan + rooms, no-go / mop-only zones, virtual walls, dock, robot and its cleaning

@@ -210,6 +210,52 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
         b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
         b.ENABLE_COMMANDS = False
 
+    def test_zone_writes_gated_while_asleep(self):
+        """Zone writes (30000) fail fast while dormant unless auto_wake; with it, the robot is woken
+        first. Zone clean (ends in a start) goes straight through unless auto_wake asks to wake first."""
+        import time as _t
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+        b.ENABLE_COMMANDS = True
+        calls = []
+        orig_wake, orig_conn = b.wake_robot, socket.create_connection
+
+        def fake_wake():
+            calls.append('wake'); b.STATE.update_status({'mode': 'pause', 'cleanId': NEW, 'pos': [100, 100]})
+            return 1.0
+
+        class Sock:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def sendall(self, raw):
+                info = json.loads(raw)['infoType']; calls.append(info)
+                res = {'cmds': [{'message': 'ok', 'infoType': 21003}, {'message': 'ok', 'infoType': 21023},
+                                {'message': 'ok', 'infoType': 21005}]}
+                threading.Timer(0.05, lambda: b._resolve_reply({'data': {'cmd_response': {
+                    'infoType': info, 'result': {'message': 'ok', 'data': res}}}})).start()
+        b.wake_robot = fake_wake
+        socket.create_connection = lambda *a, **k: Sock()
+        try:
+            t0 = _t.monotonic()
+            with self.assertRaisesRegex(b.RobotAsleep, 'asleep'):
+                b.change_zones('add', kind='no_go', rect=[0, 0, 500, 500])
+            self.assertLess(_t.monotonic() - t0, 1)
+            self.assertEqual(calls, [])
+            self.assertEqual(b.list_zones()['snapshots'], [])  # refused before snapshotting
+            b.change_zones('add', kind='no_go', rect=[0, 0, 500, 500], auto_wake=True)
+            self.assertEqual(calls, ['wake', '30000'])
+            # zone clean while asleep: no auto_wake -> sent directly (its start wakes the robot)
+            calls.clear(); b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+            b.clean_areas([[0, 0, 500, 500]])
+            self.assertEqual(calls, ['30000'])
+            calls.clear()
+            b.clean_areas([[0, 0, 500, 500]], auto_wake=True)
+            self.assertEqual(calls, ['wake', '30000'])
+        finally:
+            b.wake_robot, socket.create_connection = orig_wake, orig_conn
+            b.ENABLE_COMMANDS = False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
     def test_zone_write_snapshot_and_restore(self):
         import base64, s8_zones as sz
         grid = bytes([127] * 16); blob = bytes([0xf0, 1]) + grid

@@ -21,5 +21,13 @@ class IntegrationRulesTests(unittest.TestCase):
         self.assertTrue(rules.ACTION_BUTTONS['reboot'][4])   # restart lives under configuration
         self.assertTrue(rules.command_available(None))       # reset buttons need nothing
 
+    def test_auto_wake_paths(self):
+        for p in ('/api/command/start', '/api/setting/led', '/api/schedule/add', '/api/rooms/3',
+                  '/api/zones/add', '/api/zones/4/delete', '/api/zones/restore/2', '/api/clean_areas'):
+            self.assertTrue(rules.wants_auto_wake(p), p)
+        for p in ('/api/materials/filter/reset', '/api/stories/SN1-1/name', '/api/stories/pinned/restore',
+                  '/api/clean_areas_x'):
+            self.assertFalse(rules.wants_auto_wake(p), p)
+
 
 if __name__ == '__main__': unittest.main()

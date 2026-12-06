@@ -417,7 +417,9 @@ def list_zones():
 
 def clean_areas(rects, auto_wake=False, force=False):
     """Zone clean: clean only inside the given boxes (app's 21023 extraAreas + reAppointClean).
-    Like start, this wakes a dormant robot on its own (it is a 21005)."""
+    Like start, this wakes a dormant robot on its own (it ends with a 21005), so without auto_wake
+    it is sent as is. With auto_wake the robot is woken first (start, pause) like other writes,
+    so the 21023 half can't be dropped by a dormant robot (untested on the S8 while dormant)."""
     import s8_zones as sz
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     if not force and STATE.get_state('status').get('mode') not in ('charge', 'fullcharge'):
@@ -431,7 +433,7 @@ def clean_areas(rects, auto_wake=False, force=False):
     cmd = sz.clean_areas_command(m['mapId'], rects, first_id=first_id)
     log.warning('zone clean: %d area(s) %s', len(rects), rects)
     STATE.log_event('command', f'zone clean ({len(rects)} area(s))', source='ha', detail={'rects': rects})
-    reply = robot_request('30000', cmd, auto_wake=auto_wake, wakes=True)
+    reply = robot_request('30000', cmd, auto_wake=auto_wake, wakes=not auto_wake)
     if not sz.clean_ok(reply):
         raise ValueError(f'robot rejected the zone clean: {json.dumps(reply)[:200]}')
     LAST_COMMAND.clear()
@@ -453,6 +455,7 @@ def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=
     """Snapshot current zones, write the new full list (app composite 30000), confirm ok."""
     import s8_zones as sz
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    ensure_awake('30000', auto_wake)  # before the snapshot: a dormant robot ignores zone writes
     with ZONE_LOCK:
         m = current_zone_map()
         before = sz.from_map(m.get('area'))

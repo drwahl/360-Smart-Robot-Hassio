@@ -13,6 +13,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from datetime import timedelta
 from .story_list import find_map
+from .rules import wants_auto_wake
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
@@ -44,10 +45,8 @@ class S8Coordinator(DataUpdateCoordinator):
             response.raise_for_status()
             return await response.read() if as_bytes else await response.json()
     async def post(self,path,body=None,timeout=15):
-        # Commands/schedule writes may wake a dormant robot first (~20-75 s).
-        if self.auto_wake and isinstance(body,dict) and (path.startswith('/api/command/') or
-                path.startswith('/api/setting/') or path.startswith('/api/schedule/') or
-                path.startswith('/api/rooms/')):
+        # Commands/schedule/zone writes may wake a dormant robot first (~20-75 s).
+        if self.auto_wake and isinstance(body,dict) and wants_auto_wake(path):
             body={**body,'auto_wake':True}; timeout=max(timeout,150)
         session=async_get_clientsession(self.hass)
         async with session.post(self.base+path,headers=self.headers,json=body,

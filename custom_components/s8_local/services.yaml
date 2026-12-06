@@ -140,6 +140,49 @@ rename_map:
       required: true
       example: Downstairs
       selector: {text: {}}
+pin_map:
+  name: Pin home map
+  description: >-
+    Mark a saved map as your home map for its floor (pinned maps are listed first and are what
+    the map-replaced/lost alert tells you to restore). Bridge metadata only; nothing is sent to
+    the robot.
+  fields:
+    map:
+      name: Map
+      description: Name or id of the map. Leave empty for the map in use.
+      example: Downstairs
+      selector: {text: {}}
+    unpin:
+      name: Unpin
+      description: Remove the pin instead.
+      default: false
+      selector: {boolean: {}}
+hide_map:
+  name: Hide saved map
+  description: >-
+    Hide a stale or throwaway map from the multi-story map list (or show it again). Bridge
+    metadata only; captured map files are kept and the robot is not touched.
+  fields:
+    map:
+      name: Map
+      description: Name or id of the map (hidden maps are listed in the bridge's /api/stories?all=1).
+      required: true
+      example: Map 2026-12-04
+      selector: {text: {}}
+    unhide:
+      name: Show again
+      default: false
+      selector: {boolean: {}}
+restore_pinned_map:
+  name: Restore pinned map
+  description: >-
+    Switch the robot back to your pinned home map (after it replaced or lost its map). The robot
+    must be on the dock and the bridge must allow map restore (S8_ENABLE_MAP_RESTORE).
+  fields:
+    map:
+      name: Map
+      description: Which pinned map, if more than one is pinned. Leave empty for the one the robot last used.
+      selector: {text: {}}
 clean_area:
   name: Zone clean
   description: >-

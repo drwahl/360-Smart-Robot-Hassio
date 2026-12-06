@@ -47,20 +47,25 @@ def story_files():
     return out
 
 
-def list_stories():
-    files = story_files(); active = STATE.active_story()
-    stories = {s['story_id']: s for s in STATE.stories()}
-    for cid, info in files.items():
-        s = stories.setdefault(cid, {'story_id': cid, 'name': None, 'created_at': None,
-                                     'last_seen': None, 'rooms': None})
-        s['restorable'] = True; s['md5'] = info['md5']
-    from s8_local import created_from_clean_id, default_story_name
-    for s in stories.values():
-        s.setdefault('restorable', False); s.setdefault('md5', None)
-        s['created_at'] = s['created_at'] or created_from_clean_id(s['story_id'])
-        s['name'] = s['name'] or default_story_name(s['created_at'])
-        s['active'] = s['story_id'] == active
-    return sorted(stories.values(), key=lambda s: s['created_at'] or 0)
+def list_stories(show_all=False):
+    """Saved maps for the API/HA. Default: only maps worth offering (pinned, in use, restorable,
+    named, or explicitly un-hidden), pinned first. show_all: everything, with hidden_reason."""
+    files = story_files()
+    stories = STATE.stories(extra_files={cid: info['md5'] for cid, info in files.items()})
+    if not show_all: stories = [s for s in stories if s['visible']]
+    return sorted(stories, key=lambda s: (not s['pinned'], s['created_at'] or 0))
+
+
+def story_file_ids():
+    return {cid: info['md5'] for cid, info in story_files().items()}
+
+
+# Off by default: with S8_AUTO_RESTORE_PINNED=true (and S8_ENABLE_MAP_RESTORE=true) the bridge
+# restores the pinned map by itself once the robot is back on the dock after it replaced or
+# dropped its map. Otherwise it only alerts and the user restores with one call.
+AUTO_RESTORE_PINNED = os.environ.get('S8_AUTO_RESTORE_PINNED', '').lower() == 'true'
+AUTO_RESTORE_WINDOW = 24 * 3600  # give up on a pending auto-restore after this long
+PENDING_RESTORE: dict = {}       # {'target', 'at', 'kind'} while an auto-restore is waiting
 
 
 RESTORE: dict = {'state': 'idle'}  # idle | sent | done | failed
@@ -243,6 +248,48 @@ def restore_progress():
     elif time.time() - RESTORE['at'] > RESTORE_TIMEOUT:
         RESTORE['state'] = 'failed'; RESTORE['error'] = 'robot did not switch maps in time'
     return dict(RESTORE)
+
+
+def pinned_target():
+    """The pinned map to go back to (prefers the one the robot just lost), or None."""
+    loss = STATE.get_state('last_map_loss')
+    return STATE.pinned_restore_target(set(story_files()), from_id=loss.get('from'))
+
+
+def restore_pinned(story_id=None):
+    """One call 'put my home map back'. Same safety rules as restore_story (docked, opt-in).
+    story_id: pick one of several pinned maps (floors); default: see pinned_target()."""
+    if not ENABLE_RESTORE: raise PermissionError('map restore disabled (set S8_ENABLE_MAP_RESTORE=true)')
+    if story_id is not None:
+        s = next((s for s in list_stories(True) if s['story_id'] == story_id), None)
+        if not s or not s['pinned']: raise ValueError('that map is not pinned')
+        target = story_id
+    else:
+        target = pinned_target()
+        if not target:
+            raise ValueError('no pinned map with a captured map file; pin your home map first '
+                             '(and switch to it once in the app so it is saved locally)')
+    return restore_story(target)
+
+
+def _maybe_auto_restore(status):
+    """S8_AUTO_RESTORE_PINNED: restore the pinned map once the robot is docked again."""
+    if not PENDING_RESTORE: return None
+    target = PENDING_RESTORE['target']
+    if status.get('cleanId') == target or time.time() - PENDING_RESTORE['at'] > AUTO_RESTORE_WINDOW:
+        PENDING_RESTORE.clear(); return None
+    if not (AUTO_RESTORE_PINNED and ENABLE_RESTORE): return None
+    if status.get('mode') not in ('charge', 'fullcharge') or robot_asleep(): return None
+    if RESTORE.get('state') == 'sent' and time.time() - RESTORE['at'] < RESTORE_TIMEOUT: return None
+    PENDING_RESTORE.clear()  # one attempt per incident; a failure is alerted, not retried
+    try:
+        r = restore_story(target)
+        STATE.log_event('map', f'auto-restored pinned map {target}', source='ha')
+        return r
+    except (ValueError, OSError) as e:
+        log.warning('auto-restore of pinned map %s failed: %s', target, e)
+        STATE.log_event('map', f'auto-restore of pinned map {target} failed: {e}', source='ha')
+        return None
 
 
 def ingest(msg):
@@ -470,6 +517,7 @@ def _ingest_locked(msg):
         STATE.update_status(st)
         STATE.current['status_at'] = time.time()
         _check_map_change(st)
+        _maybe_auto_restore(st)
         for a in STATE.track_status_alerts(st):
             STATE.log_event('alert', a['message'], source='robot', detail={'code': a['code'], 'src': a['source']})
             publish_alert(a)
@@ -520,15 +568,29 @@ def _check_map_change(status):
                     source='robot', detail=ch)
     if ch['kind'] not in MAP_ALERT_CODE: return
     prev = ch['from']
-    restorable = prev in story_files()
+    files = story_files()
+    restorable = prev in files
+    STATE.set_state('last_map_loss', {'from': prev, 'to': ch['to'], 'kind': ch['kind'], 'at': time.time()})
+    target = STATE.pinned_restore_target(set(files), from_id=prev)
     msg = ('The robot lost its map (no map loaded); its last map was replaced or dropped.'
            if ch['kind'] == 'lost' else
            'The robot started a NEW map and is no longer using the saved one.')
-    msg += (' Restore the previous map from the multi-story map list (it was saved locally).'
-            if restorable else ' The previous map is not saved locally; restore it from the 360 app.')
-    alert = STATE._raise('inferred', MAP_ALERT_CODE[ch['kind']], {'from': prev, 'to': ch['to']})
+    if target:
+        name = next((s['name'] for s in list_stories(True) if s['story_id'] == target), target)
+        msg += (f' Restore your pinned map "{name}" ({target}): put the robot on the dock, then use '
+                's8_local.restore_pinned_map (bridge: POST /api/stories/pinned/restore).')
+        if AUTO_RESTORE_PINNED and ENABLE_RESTORE:
+            msg += ' Auto-restore is on: the bridge will restore it once the robot is docked.'
+            PENDING_RESTORE.clear(); PENDING_RESTORE.update(target=target, at=time.time(), kind=ch['kind'])
+    else:
+        msg += (' Restore the previous map from the multi-story map list (it was saved locally).'
+                if restorable else ' The previous map is not saved locally; restore it from the 360 app.')
+        msg += ' Tip: pin your home map so the bridge can tell you exactly which map to restore.'
+    raw = {'from': prev, 'to': ch['to'], 'restore_target': target}
+    alert = STATE._raise('inferred', MAP_ALERT_CODE[ch['kind']], raw)
     if alert:
         alert['message'] = msg
+        alert['restore_target'] = target
         STATE.db.execute('UPDATE alerts SET message=?, category=? WHERE id=?', (msg, 'lost', alert['id']))
         STATE.db.execute('UPDATE alerts SET cleared_at=? WHERE id=?', (alert['raised_at'], alert['id']))
         STATE.db.commit()
@@ -630,11 +692,20 @@ class API(BaseHTTPRequestHandler):
                                        'active_story':STATE.active_story(),
                                        'map_restore':restore_progress(),
                                        'map_restore_enabled':ENABLE_RESTORE,
+                                       'pinned_map':pinned_target(),
+                                       'auto_restore_pinned':AUTO_RESTORE_PINNED,
                                        'commands_enabled':ENABLE_COMMANDS,
                                        'asleep':robot_asleep(),
                                        'unverified_enabled':ENABLE_UNVERIFIED,
                                        'last_command':LAST_COMMAND or None})
-            if path == '/api/stories': return self.reply(200,list_stories())
+            if path == '/api/stories':
+                q=parse_qs(urlsplit(self.path).query)
+                return self.reply(200,list_stories(show_all=q.get('all',['0'])[0] in ('1','true')))
+            if path.startswith('/api/stories/') and path.endswith('/revisions'):
+                cid=path[len('/api/stories/'):-len('/revisions')]
+                from s8_local import valid_clean_id
+                if not valid_clean_id(cid): return self.reply(404,{'error':'not found'})
+                return self.reply(200,STATE.story_revisions(cid))
             if path == '/api/zones': return self.reply(200,list_zones())
             if path == '/api/events':
                 q=parse_qs(urlsplit(self.path).query)
@@ -755,6 +826,20 @@ class API(BaseHTTPRequestHandler):
         with LOCK:
             return self._post_locked()
 
+    def do_DELETE(self):
+        """DELETE /api/stories/<id>: forget the bridge's metadata/copies for a saved map. Never
+        deletes captured map files (the map stays restorable, listed with ?all=1)."""
+        with LOCK:
+            if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+            path=urlsplit(self.path).path
+            if not path.startswith('/api/stories/'): return self.reply(404,{'error':'not found'})
+            cid=path[len('/api/stories/'):]
+            try: STATE.forget_story(cid, extra_files=story_file_ids())
+            except ValueError as e:
+                return self.reply(404 if str(e)=='unknown story' else 409,{'error':str(e)})
+            STATE.log_event('map', f'forgot map {cid} (captured files kept)', source='ha')
+            return self.reply(200,{'story_id':cid,'forgotten':True})
+
     def _command(self, path):
         """Robot command/setting. Not under LOCK: auto-wake can block ~75 s."""
         if not self.auth(): return self.reply(401,{'error':'unauthorized'})
@@ -781,6 +866,23 @@ class API(BaseHTTPRequestHandler):
                 STATE.rename_story(cid, body.get('name',''))
             except (ValueError, json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
             return self.reply(200,{'story_id':cid,'name':body['name'].strip()})
+        if path == '/api/stories/pinned/restore':
+            try:
+                n=min(int(self.headers.get('Content-Length',0) or 0),1024)
+                body=json.loads(self.rfile.read(n) or b'{}') if n else {}
+                if not isinstance(body,dict): raise ValueError('body must be an object')
+                return self.reply(202,restore_pinned(body.get('story_id')))
+            except PermissionError as e: return self.reply(403,{'error':str(e)})
+            except (ValueError, json.JSONDecodeError) as e: return self.reply(409,{'error':str(e)})
+            except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})
+        for action in ('pin','unpin','hide','unhide'):
+            if path.startswith('/api/stories/') and path.endswith('/'+action):
+                cid=path[len('/api/stories/'):-len(action)-1]
+                try: getattr(STATE,f'{action}_story')(cid, extra_files=story_file_ids())
+                except ValueError as e:
+                    return self.reply(404 if str(e)=='unknown story' else 400,{'error':str(e)})
+                STATE.log_event('map', f'{action} map {cid}', source='ha')
+                return self.reply(200,next((s for s in list_stories(True) if s['story_id']==cid),{'story_id':cid}))
         if path.startswith('/api/stories/') and path.endswith('/restore'):
             if not ENABLE_RESTORE:
                 return self.reply(403,{'error':'map restore disabled (set S8_ENABLE_MAP_RESTORE=true)'})

@@ -12,6 +12,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from datetime import timedelta
+from .story_list import find_map
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
@@ -61,7 +62,10 @@ class S8Coordinator(DataUpdateCoordinator):
             status=await self.get('/api/status')
             materials=await self.get('/api/materials')
             maps=await self.get('/api/maps')
-            stories=await self.get('/api/stories')
+            # One call for both views: `stories` = what HA offers by default (bridge-classified
+            # visible maps), `all_stories` = everything incl. hidden (services match against it).
+            all_stories=await self.get('/api/stories?all=1')
+            stories=[s for s in all_stories if s.get('visible',True)]
             alerts=await self.get('/api/alerts?limit=10')
             history=await self.get('/api/history?limit=10')
             try: events=await self.get('/api/events?limit=25')
@@ -69,6 +73,7 @@ class S8Coordinator(DataUpdateCoordinator):
             try: zones=await self.get('/api/zones')
             except aiohttp.ClientResponseError: zones=None  # no map yet
             return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts,
+                    'all_stories':all_stories,
                     'history':history,'zones':zones,'events':events}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
@@ -206,6 +211,40 @@ def _register_services(hass):
     hass.services.async_register(DOMAIN,'rename_map',rename_map,schema=vol.Schema({
         vol.Optional('map'):cv.string, vol.Required('name'):vol.All(cv.string,vol.Length(min=1,max=64))}))
 
+    # ---- pinned "home" maps and hiding stale maps (bridge metadata only) ----
+    def _match_map(target):
+        """Find one saved map by id or name (hidden ones too); empty = the map in use."""
+        data=_bridge().data or {}
+        stories=data.get('all_stories') or data.get('stories') or []
+        match=find_map(stories,target)
+        if len(match)!=1: raise HomeAssistantError(f'no single saved map matches {target!r}')
+        return match[0]['story_id']
+
+    async def _story_post(path,body=None,timeout=15):
+        try:
+            r=await _bridge().post(path,body or {},timeout=timeout)
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
+        await _bridge().async_request_refresh()
+        return r
+
+    async def pin_map(call):
+        sid=_match_map(call.data.get('map'))
+        await _story_post(f"/api/stories/{sid}/{'unpin' if call.data.get('unpin') else 'pin'}")
+    async def hide_map(call):
+        sid=_match_map(call.data.get('map'))
+        await _story_post(f"/api/stories/{sid}/{'unhide' if call.data.get('unhide') else 'hide'}")
+    async def restore_pinned_map(call):
+        body={'story_id':_match_map(call.data['map'])} if call.data.get('map') else {}
+        await _story_post('/api/stories/pinned/restore',body)
+
+    hass.services.async_register(DOMAIN,'pin_map',pin_map,schema=vol.Schema({
+        vol.Optional('map'):cv.string, vol.Optional('unpin',default=False):cv.boolean}))
+    hass.services.async_register(DOMAIN,'hide_map',hide_map,schema=vol.Schema({
+        vol.Required('map'):vol.All(cv.string,vol.Length(min=1)), vol.Optional('unhide',default=False):cv.boolean}))
+    hass.services.async_register(DOMAIN,'restore_pinned_map',restore_pinned_map,schema=vol.Schema({
+        vol.Optional('map'):cv.string}))
+
     async def clean_area(call):
         rects=call.data['rects']
         if rects and not isinstance(rects[0],list): rects=[rects]  # a single [x1,y1,x2,y2]
@@ -243,7 +282,8 @@ async def _alert_listener(hass,coordinator):
                 seq=body['seq']; continue
             seq=body['seq']
             for a in body['alerts']:
-                hass.bus.async_fire(EVENT_ALERT,{k:a.get(k) for k in ('source','code','category','message','raised_at')})
+                hass.bus.async_fire(EVENT_ALERT,{k:a.get(k) for k in ('source','code','category','message','raised_at',
+                                                                       'restore_target')})
                 # Every alert is an event (for automations); only real problems become
                 # notifications. Informational notices ("cleaning completed", "dormant") are 'other'/'battery' notices.
                 if a.get('source')!='notice' or a.get('category') in PROBLEM_CATEGORIES:
@@ -264,6 +304,7 @@ async def async_unload_entry(hass,entry):
         hass.data[DOMAIN].pop(f'{entry.entry_id}_schedule',None)
         if not any(k.endswith('_schedule') for k in hass.data[DOMAIN]):
             for s in ('add_schedule','update_schedule','delete_schedule','set_do_not_disturb',
-                      'add_zone','delete_zone','undo_zone_change','rename_map','clean_area'):
+                      'add_zone','delete_zone','undo_zone_change','rename_map','clean_area',
+                      'pin_map','hide_map','restore_pinned_map'):
                 hass.services.async_remove(DOMAIN,s)
     return ok

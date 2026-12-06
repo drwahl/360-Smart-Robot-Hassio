@@ -5,6 +5,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from . import DOMAIN, device_info
+from .rules import ACTION_BUTTONS, command_available
 
 DEVICE = device_info()
 CONSUMABLES = {'filter': 'Filter', 'mainBrush': 'Main brush', 'sideBrush': 'Side brush', 'sensor': 'Sensors'}
@@ -26,9 +27,7 @@ class S8Button(CoordinatorEntity, ButtonEntity):
     @property
     def available(self):
         s = self.coordinator.data.get('status') or {}
-        if self.needs_commands and not s.get('commands_enabled'): return False
-        if self.unverified and not s.get('unverified_enabled'): return False
-        return super().available
+        return command_available(s, self.needs_commands, self.unverified) and super().available
 
     async def async_press(self):
         try:
@@ -42,10 +41,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
     c = hass.data[DOMAIN][entry.entry_id]
     buttons = [S8Button(c, f'reset_{k}', f'Reset {v.lower()} counter', f'/api/materials/{k}/reset',
                         category=EntityCategory.CONFIG, icon='mdi:restore') for k, v in CONSUMABLES.items()]
-    buttons += [
-        S8Button(c, 'edge_clean', 'Edge clean', '/api/command/edge', needs_commands=True, unverified=True,
-                 icon='mdi:border-outside'),
-        S8Button(c, 'spot_clean', 'Spot clean', '/api/command/spot', needs_commands=True, unverified=True,
-                 icon='mdi:target'),
-    ]
+    # Unverified actions (edge, spot, find, restart) stay unavailable unless the bridge runs
+    # with S8_ENABLE_COMMANDS=true and S8_ENABLE_UNVERIFIED=true.
+    buttons += [S8Button(c, key, name, path, needs_commands=True, unverified=unverified, icon=icon,
+                         category=EntityCategory.CONFIG if config else None)
+                for key, (name, path, unverified, icon, config) in ACTION_BUTTONS.items()]
     async_add_entities(buttons)

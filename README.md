@@ -27,7 +27,7 @@ Verified on a real S8 unless marked *unverified*.
 - **Consumables**: filter, main brush, side brush and sensor remaining %, with reset buttons. Resets only change the bridge's baseline, not the robot's counter.
 - **History**: last-clean sensor, recorded from status transitions while the bridge runs. Older cloud history is not imported.
 - **Settings**: carpet boost switch; auto-wake switch (wake a dormant robot before settings or schedule writes).
-- *Unverified* (hidden unless `S8_ENABLE_UNVERIFIED=true`): room cleaning (`vacuum.clean_area` segments), spot and edge clean, suction level, LED, gentle edges, carpet deep clean and recognition, kitchen last, hallways twice, voice volume.
+- *Unverified* (hidden unless `S8_ENABLE_UNVERIFIED=true`): room cleaning (`vacuum.clean_area` segments), spot and edge clean, find robot (sound), restart robot, suction level, LED, gentle edges, carpet deep clean and recognition, kitchen last, hallways twice, voice volume.
 
 ## Setup
 

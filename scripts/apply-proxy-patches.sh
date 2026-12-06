@@ -27,11 +27,21 @@ git -C "$TARGET" -c advice.detachedHead=false checkout -q "$COMMIT"
 
 git -C "$TARGET" apply --whitespace=nowarn "$PATCHES/cn360-proxy-s8.patch"
 
+: > "$TARGET/python/S8_ADDONS.txt"
 for f in "$PATCHES"/*.py; do
   [ -e "$f" ] || continue
   case "$(basename "$f")" in test_*) continue ;; esac
   cp "$f" "$TARGET/python/"
+  basename "$f" .py >> "$TARGET/python/S8_ADDONS.txt"
   echo "addon: $(basename "$f")"
 done
+
+# Generic hook loader: calls request/response/error of every addon listed in
+# S8_ADDONS.txt that HttpHandler.py doesn't already call (e.g. AreaSetting).
+cp "$HERE/scripts/s8_addons.py" "$TARGET/python/s8_addons.py"
+if ! grep -q s8_addons.py "$TARGET/start.sh"; then
+  sed -i 's#--scripts /root/python/mitm.py \\#--scripts /root/python/mitm.py \\\n     --scripts /root/python/s8_addons.py \\#' "$TARGET/start.sh"
+fi
+grep -q s8_addons.py "$TARGET/start.sh" || { echo "error: could not wire s8_addons.py into start.sh" >&2; exit 1; }
 
 echo "patched cn360-proxy ($COMMIT) in $TARGET"

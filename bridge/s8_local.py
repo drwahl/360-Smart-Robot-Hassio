@@ -70,11 +70,61 @@ CREATE TABLE IF NOT EXISTS path_runs (
  path_id INTEGER PRIMARY KEY, story_id TEXT, started_at REAL, ended_at REAL NOT NULL,
  total INTEGER NOT NULL, points TEXT NOT NULL
 );
+-- User decisions about saved maps (kept apart from `stories` so maps we only have a captured
+-- file for can be pinned/hidden too). pinned_at: the user's "home" map for a floor.
+-- hidden: NULL = automatic, 1 = hidden by the user, 0 = shown by the user (overrides auto-hide),
+-- 2 = forgotten (DELETE: bridge metadata removed; captured files are never deleted).
+-- last_active_at: when the robot last stopped using this map (picks the right pinned map).
+CREATE TABLE IF NOT EXISTS story_meta (
+ clean_id TEXT PRIMARY KEY, pinned_at INTEGER, hidden INTEGER, hidden_at INTEGER, last_active_at INTEGER
+);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean', 'pointClean'}  # S8 reports 'sweep' while cleaning
 # Columns added after the first release; applied on startup to existing databases.
-MIGRATIONS = ["ALTER TABLE sessions ADD COLUMN end_mode TEXT"]
+MIGRATIONS = ["ALTER TABLE sessions ADD COLUMN end_mode TEXT",
+              "ALTER TABLE map_revisions ADD COLUMN clean_id TEXT"]
+
+# Per-story revision retention: the newest REVISIONS_KEEP_LAST, plus the newest of each day for
+# REVISIONS_DAILY_DAYS days, plus the very first revision (the map as originally learned).
+REVISIONS_KEEP_LAST = 20
+REVISIONS_DAILY_DAYS = 30
+# A map that is not pinned, named, restorable or active is hidden by default. If it lived less
+# than this (created -> last push) it was a throwaway (robot started somewhere it couldn't
+# localise and built a new map), reported as hidden_reason 'abandoned'.
+ABANDONED_SECONDS = 24 * 3600
+
+
+def _zone_points(z):
+    return [list(p) for p in z.get('vertexs') or [] if list(p) != [0, 0]]
+
+
+def revision_key(data: dict) -> dict:
+    """What makes two 20002 pushes different revisions of a map: the grid, its frame, the dock,
+    and room/zone *geometry and identity*. Everything else in a room/zone entry (per-run
+    counters, settings echoes, ordering) and the per-run fields of the push (path, cleanId of the
+    run, timestamps) is ignored so the same map pushed after every run is not a new revision."""
+    rooms = sorted(({'id': r.get('id'), 'name': r.get('name'), 'vertexs': r.get('vertexs')}
+                    for r in (data.get('smartArea') or {}).get('value', []) or []),
+                   key=lambda r: (str(r['id']), json.dumps(r['vertexs'])))
+    zones = sorted(({'id': z.get('id'), 'active': z.get('active'), 'forbidType': z.get('forbidType', 'all'),
+                     'vertexs': _zone_points(z)} for z in data.get('area') or []),
+                   key=lambda z: (str(z['id']), json.dumps(z['vertexs'])))
+    key = {k: data.get(k) for k in ('width', 'height', 'resolution', 'x_min', 'y_min', 'map', 'chargeHandlePos')}
+    key.update(story=data.get('cleanId') or '', rooms=rooms, zones=zones)
+    return key
+
+
+def revisions_to_keep(rows, now, keep_last=REVISIONS_KEEP_LAST, daily_days=REVISIONS_DAILY_DAYS):
+    """rows: [(revision_id, observed_at)] newest first. Returns the set of ids to keep."""
+    keep = {rid for rid, _ in rows[:keep_last]}
+    if rows: keep.add(rows[-1][0])  # first revision ever seen
+    days = set()
+    for rid, at in rows:
+        if at < now - daily_days * 86400: continue
+        day = time.strftime('%Y-%m-%d', time.localtime(at))
+        if day not in days: days.add(day); keep.add(rid)  # newest of that day
+    return keep
 
 
 def decode_block(src: bytes, expected: int) -> bytes:
@@ -230,17 +280,21 @@ class Store:
         for stmt in MIGRATIONS:
             try: self.db.execute(stmt)
             except sqlite3.OperationalError: pass  # already applied
+        try:  # revisions stored before clean_id existed: attribute them to their story
+            self.db.execute("UPDATE map_revisions SET clean_id=json_extract(data,'$.cleanId') "
+                            "WHERE clean_id IS NULL AND json_extract(data,'$.cleanId') != ''")
+        except sqlite3.OperationalError: pass  # sqlite without JSON1: legacy rows stay unattributed
         self.db.commit()
         self.current = {}
 
-    def put_map(self, data):
+    def put_map(self, data, now=None):
         unpack_grid(data)  # reject corrupt snapshots
-        now = int(time.time()); payload = json.dumps(data)
-        # Geometry, rooms, and zones determine a revision; path/clean IDs do not.
-        revision_key = {key:data.get(key) for key in ('width','height','resolution','x_min','y_min','map','area','smartArea','chargeHandlePos')}
-        digest = hashlib.sha256(json.dumps(revision_key,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-        self.db.execute('INSERT OR IGNORE INTO map_revisions(map_id,observed_at,digest,data) VALUES (?,?,?,?)',
-                        (data['mapId'],now,digest,payload))
+        now = int(now or time.time()); payload = json.dumps(data)
+        # Geometry, rooms and zones of one story determine a revision (see revision_key).
+        digest = hashlib.sha256(json.dumps(revision_key(data),sort_keys=True,separators=(',',':')).encode()).hexdigest()
+        cur = self.db.execute('INSERT OR IGNORE INTO map_revisions(map_id,observed_at,digest,data,clean_id) VALUES (?,?,?,?,?)',
+                              (data['mapId'],now,digest,payload,data.get('cleanId') or None))
+        if cur.rowcount: self.prune_revisions(data['mapId'], data.get('cleanId') or None, now)
         self.db.execute('INSERT INTO maps VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET observed_at=excluded.observed_at,data=excluded.data',
                         (data['mapId'], now, payload))
         cid = data.get('cleanId')
@@ -266,13 +320,19 @@ class Store:
         return self.get_state(f'dock:{clean_id}') or None
 
     # ---- multi-story maps -------------------------------------------------
-    def stories(self):
+    def stories(self, extra_files=None, now=None):
+        """Every known saved map, classified. extra_files: {cleanId: md5} of map files captured
+        outside this database (the proxy's STORY_DIR). Each entry has `visible` (shown by
+        default) and, when hidden, `hidden_reason`: user | forgotten | abandoned | unrestorable."""
         active = self.active_story()
         files = {r[0]: r[1] for r in self.db.execute('SELECT clean_id, md5 FROM story_files')}
+        files.update(extra_files or {})
+        meta = {r[0]: r[1:] for r in self.db.execute(
+            'SELECT clean_id,pinned_at,hidden,hidden_at,last_active_at FROM story_meta')}
         out = []
         for cid, name, created, observed, data in self.db.execute(
                 'SELECT clean_id,name,created_at,observed_at,data FROM stories ORDER BY created_at'):
-            out.append({'story_id': cid, 'name': name or default_story_name(created),
+            out.append({'story_id': cid, 'name': name or default_story_name(created), 'user_named': bool(name),
                         'created_at': created, 'last_seen': observed,
                         'rooms': len(json.loads(data).get('smartArea', {}).get('value', [])),
                         'active': cid == active, 'restorable': cid in files, 'md5': files.get(cid)})
@@ -281,10 +341,91 @@ class Store:
         for cid, md5 in files.items():
             if cid not in known:
                 created = created_from_clean_id(cid)
-                out.append({'story_id': cid, 'name': default_story_name(created), 'created_at': created,
-                            'last_seen': None, 'rooms': None, 'active': cid == active,
+                out.append({'story_id': cid, 'name': default_story_name(created), 'user_named': False,
+                            'created_at': created, 'last_seen': None, 'rooms': None, 'active': cid == active,
                             'restorable': True, 'md5': md5})
+        for s in out:
+            pinned_at, hidden, hidden_at, last_active = meta.get(s['story_id'], (None, None, None, None))
+            s['pinned'] = pinned_at is not None
+            s['pinned_at'] = pinned_at
+            s['last_active_at'] = last_active
+            s['visible'], s['hidden_reason'] = self._classify(s, hidden)
         return sorted(out, key=lambda s: s['created_at'] or 0)
+
+    @staticmethod
+    def _classify(s, hidden):
+        """(visible, hidden_reason). The map in use and pinned maps are always shown; then the
+        user's explicit hide/show wins; otherwise keep maps that are restorable or named."""
+        if s['active'] or s['pinned']: return True, None
+        if hidden == 2: return False, 'forgotten'
+        if hidden == 1: return False, 'user'
+        if hidden == 0 or s['restorable'] or s['user_named']: return True, None
+        created, seen = s['created_at'], s['last_seen']
+        if created is None or seen is None or seen - created < ABANDONED_SECONDS:
+            return False, 'abandoned'  # built (e.g. started off-map) and dropped soon after
+        return False, 'unrestorable'
+
+    def _story_known(self, clean_id, extra_files=None):
+        if not valid_clean_id(clean_id): raise ValueError('invalid story id')
+        if clean_id in (extra_files or {}): return
+        for table in ('stories', 'story_files', 'story_meta'):
+            if self.db.execute(f'SELECT 1 FROM {table} WHERE clean_id=?', (clean_id,)).fetchone(): return
+        raise ValueError('unknown story')
+
+    def _meta(self, clean_id, **cols):
+        self.db.execute('INSERT INTO story_meta(clean_id) VALUES (?) ON CONFLICT(clean_id) DO NOTHING', (clean_id,))
+        for col, val in cols.items():  # col names come from this module only
+            self.db.execute(f'UPDATE story_meta SET {col}=? WHERE clean_id=?', (val, clean_id))
+        self.db.commit()
+
+    def pin_story(self, clean_id, extra_files=None, now=None):
+        """Mark a map as the user's 'home' map (one per floor; several may be pinned).
+        Pinning also un-hides it."""
+        self._story_known(clean_id, extra_files)
+        self._meta(clean_id, pinned_at=int(now or time.time()), hidden=None, hidden_at=None)
+
+    def unpin_story(self, clean_id, extra_files=None):
+        self._story_known(clean_id, extra_files)
+        self._meta(clean_id, pinned_at=None)
+
+    def hide_story(self, clean_id, extra_files=None, now=None):
+        self._story_known(clean_id, extra_files)
+        row = self.db.execute('SELECT pinned_at FROM story_meta WHERE clean_id=?', (clean_id,)).fetchone()
+        if row and row[0] is not None: raise ValueError('that map is pinned; unpin it first')
+        self._meta(clean_id, hidden=1, hidden_at=int(now or time.time()))
+
+    def unhide_story(self, clean_id, extra_files=None):
+        """Show a map that was hidden (by the user or automatically)."""
+        self._story_known(clean_id, extra_files)
+        self._meta(clean_id, hidden=0, hidden_at=None)
+
+    def forget_story(self, clean_id, extra_files=None, now=None):
+        """DELETE: drop the bridge's copy of a map (latest push, revisions, labels, dock) and hide
+        it. Captured map files (story_files table / proxy .gz) are never deleted, so a restorable
+        map stays restorable and reappears with ?all=1."""
+        self._story_known(clean_id, extra_files)
+        if clean_id == self.active_story(): raise ValueError('that map is in use')
+        row = self.db.execute('SELECT pinned_at FROM story_meta WHERE clean_id=?', (clean_id,)).fetchone()
+        if row and row[0] is not None: raise ValueError('that map is pinned; unpin it first')
+        for q in ('DELETE FROM stories WHERE clean_id=?', 'DELETE FROM map_revisions WHERE clean_id=?',
+                  'DELETE FROM zone_labels WHERE story_id=?', "DELETE FROM state WHERE key='dock:' || ?"):
+            self.db.execute(q, (clean_id,))
+        self.current.pop(f'dock:{clean_id}', None)
+        self._meta(clean_id, hidden=2, hidden_at=int(now or time.time()))
+
+    def pinned_restore_target(self, restorable, from_id=None):
+        """Which pinned map to offer after the robot replaced/dropped its map. restorable: ids
+        with a captured file. Prefer the map that was just replaced if it is pinned, else the
+        pinned map the robot used most recently (several floors may each have one)."""
+        rows = [(cid, pinned, last) for cid, pinned, last in self.db.execute(
+            'SELECT clean_id,pinned_at,last_active_at FROM story_meta WHERE pinned_at IS NOT NULL')
+            if cid in restorable]
+        if not rows: return None
+        if from_id and any(cid == from_id for cid, _, _ in rows): return from_id
+        return max(rows, key=lambda r: (r[2] or 0, r[1]))[0]
+
+    def note_map_left(self, clean_id, now=None):
+        if clean_id: self._meta(clean_id, last_active_at=int(now or time.time()))
 
     def get_story(self, clean_id):
         row = self.db.execute('SELECT data FROM stories WHERE clean_id=?', (clean_id,)).fetchone()
@@ -316,6 +457,27 @@ class Store:
     def revisions(self, map_id):
         return [dict(zip(('revision_id','observed_at','digest'),row)) for row in self.db.execute(
             'SELECT revision_id,observed_at,digest FROM map_revisions WHERE map_id=? ORDER BY revision_id DESC', (map_id,))]
+
+    def prune_revisions(self, map_id, clean_id, now=None):
+        """Bound one story's revisions (see revisions_to_keep). Legacy rows without a cleanId
+        are pruned as their own group per mapId."""
+        rows = self.db.execute('SELECT revision_id, observed_at FROM map_revisions WHERE map_id=? AND clean_id IS ? '
+                               'ORDER BY revision_id DESC', (map_id, clean_id)).fetchall()
+        keep = revisions_to_keep(rows, now or time.time())
+        drop = [(rid,) for rid, _ in rows if rid not in keep]
+        if drop: self.db.executemany('DELETE FROM map_revisions WHERE revision_id=?', drop)
+        return len(drop)
+
+    def story_revisions(self, clean_id):
+        out = []
+        for rid, at, digest, data in self.db.execute(
+                'SELECT revision_id,observed_at,digest,data FROM map_revisions WHERE clean_id=? '
+                'ORDER BY revision_id DESC', (clean_id,)):
+            d = json.loads(data)
+            out.append({'revision_id': rid, 'observed_at': at, 'digest': digest,
+                        'rooms': len((d.get('smartArea') or {}).get('value', []) or []),
+                        'zones': len(d.get('area') or [])})
+        return out
 
     def get_revision(self, revision_id):
         row = self.db.execute('SELECT data FROM map_revisions WHERE revision_id=?', (revision_id,)).fetchone()
@@ -418,6 +580,7 @@ class Store:
         if cid is None or cid == prev: return None
         self.set_state('active_map_seen', {'clean_id': cid, 'at': time.time()})
         if prev is None: return None  # first observation
+        self.note_map_left(prev)  # remembers which pinned map was in use most recently
         exp = self.get_state('map_switch_expected')
         if exp and exp.get('clean_id') == cid and time.time() < exp.get('until', 0):
             return {'kind': 'expected', 'from': prev, 'to': cid}

@@ -46,13 +46,30 @@ class FakeProxy:
             while chunk := conn.recv(4096): self.received += chunk
 
 
-class BridgeTests(unittest.TestCase):
+class FakeProxyMixin:
+    def _with_fake_proxy(self, fn):
+        proxy = FakeProxy()
+        orig = socket.create_connection
+        socket.create_connection = lambda addr, timeout=None: orig(('127.0.0.1', proxy.port), timeout)
+        try: result = fn()
+        finally: socket.create_connection = orig
+        for _ in range(50):
+            if proxy.received: break
+            threading.Event().wait(0.02)
+        return result, proxy.received
+
+
+def reset_bridge():
+    b.RESTORE.clear(); b.RESTORE['state'] = 'idle'
+    for f in Path(b.STORY_DIR).iterdir(): f.unlink()
+    put_mapped_story(NEW)
+    b.STATE.db.execute("DELETE FROM state WHERE key IN ('active_map_seen','map_switch_expected')"); b.STATE.db.commit()
+    b.STATE.current.pop('active_map_seen', None); b.STATE.current.pop('map_switch_expected', None)
+
+
+class BridgeTests(FakeProxyMixin, unittest.TestCase):
     def setUp(self):
-        b.RESTORE.clear(); b.RESTORE['state'] = 'idle'
-        for f in Path(b.STORY_DIR).iterdir(): f.unlink()
-        put_mapped_story(NEW)
-        b.STATE.db.execute("DELETE FROM state WHERE key IN ('active_map_seen','map_switch_expected')"); b.STATE.db.commit()
-        b.STATE.current.pop('active_map_seen', None); b.STATE.current.pop('map_switch_expected', None)
+        reset_bridge()
 
     def test_listing_merges_captured_files(self):
         write_story(OLD); write_story(NEW)
@@ -92,17 +109,6 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(b.restore_progress()['state'], 'sent')
         b.STATE.update_status({'mode': 'fullcharge', 'cleanId': OLD})
         self.assertEqual(b.restore_progress()['state'], 'done')
-
-    def _with_fake_proxy(self, fn):
-        proxy = FakeProxy()
-        orig = socket.create_connection
-        socket.create_connection = lambda addr, timeout=None: orig(('127.0.0.1', proxy.port), timeout)
-        try: result = fn()
-        finally: socket.create_connection = orig
-        for _ in range(50):
-            if proxy.received: break
-            threading.Event().wait(0.02)
-        return result, proxy.received
 
     def test_command_gates(self):
         b.STATE.current['link'] = {'robot_connected': True}
@@ -440,6 +446,135 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([(a['source'], a['code']) for a in alerts], [('notice', 6126)])
         _, none = b.wait_alerts(seq, 0.1)
         self.assertEqual(none, [])
+
+
+class MapLifecycleBridgeTests(FakeProxyMixin, unittest.TestCase):
+    """Pinned home map, hidden stories and revisions through the bridge and its HTTP API."""
+    @classmethod
+    def setUpClass(cls):
+        from http.server import ThreadingHTTPServer
+        cls.server = ThreadingHTTPServer(('127.0.0.1', 0), b.API)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.base = f'http://127.0.0.1:{cls.server.server_address[1]}'
+
+    @classmethod
+    def tearDownClass(cls): cls.server.shutdown(); cls.server.server_close()
+
+    def setUp(self):
+        reset_bridge()
+        b.STATE.db.execute('DELETE FROM story_meta'); b.STATE.db.execute("DELETE FROM state WHERE key='last_map_loss'")
+        b.STATE.db.commit(); b.STATE.current.pop('last_map_loss', None)
+        b.PENDING_RESTORE.clear()
+
+    def http(self, method, path, body=None):
+        import urllib.request, urllib.error
+        req = urllib.request.Request(self.base + path, method=method,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
+
+    def test_pin_hide_endpoints_and_filtered_list(self):
+        import time as _t
+        write_story(OLD)
+        junk = f'SN1-{int(_t.time()) - 3600}'; put_mapped_story(junk)  # unnamed, never restorable
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
+        ids = lambda q='': [s['story_id'] for s in self.http('GET', '/api/stories' + q)[1]]
+        self.assertNotIn(junk, ids())
+        self.assertIn(junk, ids('?all=1'))
+        hidden = {s['story_id']: s['hidden_reason'] for s in self.http('GET', '/api/stories?all=1')[1]}
+        self.assertEqual(hidden[junk], 'abandoned')
+        code, s = self.http('POST', f'/api/stories/{OLD}/pin')     # file-only story can be pinned
+        self.assertEqual((code, s['pinned']), (200, True))
+        self.assertEqual(ids()[0], OLD)                              # pinned first
+        self.assertEqual(self.http('GET', '/api/status')[1]['pinned_map'], OLD)
+        self.assertEqual(self.http('POST', f'/api/stories/{OLD}/hide')[0], 400)  # pinned: unpin first
+        self.assertEqual(self.http('POST', f'/api/stories/{OLD}/unpin')[0], 200)
+        self.assertEqual(self.http('POST', f'/api/stories/{OLD}/hide')[0], 200)
+        self.assertNotIn(OLD, ids())
+        self.assertEqual(self.http('POST', f'/api/stories/{OLD}/unhide')[0], 200)
+        self.assertIn(OLD, ids())
+        self.assertEqual(self.http('POST', f'/api/stories/{junk}/unhide')[0], 200)
+        self.assertIn(junk, ids())
+        self.assertEqual(self.http('POST', '/api/stories/SN1-5/pin')[0], 404)
+        self.assertEqual(self.http('POST', '/api/stories/..%2Fx-1/pin')[0], 400)
+        # DELETE forgets bridge metadata only; captured files are kept
+        self.assertEqual(self.http('DELETE', f'/api/stories/{NEW}')[0], 409)   # in use
+        code, r = self.http('DELETE', f'/api/stories/{OLD}')
+        self.assertEqual((code, r['forgotten']), (200, True))
+        self.assertTrue(Path(b.STORY_DIR, OLD + '.json').exists())
+        self.assertNotIn(OLD, ids())
+        self.assertIn(OLD, ids('?all=1'))
+        self.assertEqual(self.http('DELETE', '/api/stories/SN1-5')[0], 404)
+        b.STATE.db.execute('DELETE FROM stories WHERE clean_id=?', (junk,)); b.STATE.db.commit()
+
+    def test_story_revisions_endpoint(self):
+        put_mapped_story(NEW); put_mapped_story(NEW)   # same map pushed after two runs
+        code, revs = self.http('GET', f'/api/stories/{NEW}/revisions')
+        self.assertEqual((code, len(revs)), (200, 1))
+        self.assertEqual(self.http('GET', '/api/stories/bad/revisions')[0], 404)
+
+    def _replace_map(self):
+        """The robot (on NEW) builds a brand-new map: alert(s) published since seq0."""
+        import time as _t
+        seq0, _ = b.wait_alerts(10**9, 0)
+        st = lambda cid, mode='sweep': b.ingest({'robot_connected': True, 'data': {'infoType': 20001,
+                                                 'data': {'mode': mode, 'cleanId': cid, 'pos': [100, 100]}}})
+        st(NEW); fresh = f'SN1-{int(_t.time()) - 60}'; st(fresh)
+        _, alerts = b.wait_alerts(seq0, 1)
+        return fresh, st, [a for a in alerts if a['code'] == -3]
+
+    def test_alert_names_pinned_map_and_one_call_restore(self):
+        write_story(NEW, md5='b' * 32)
+        b.STATE.rename_story(NEW, 'Downstairs'); b.STATE.pin_story(NEW)
+        fresh, st, alerts = self._replace_map()
+        self.assertEqual(len(alerts), 1)
+        self.assertIn('pinned map "Downstairs"', alerts[0]['message'])
+        self.assertIn(NEW, alerts[0]['message'])
+        self.assertEqual(alerts[0]['restore_target'], NEW)
+        self.assertNotIn('Auto-restore', alerts[0]['message'])
+        # not docked -> refused; docked -> the same changeMap as restore_story
+        self.assertEqual(self.http('POST', '/api/stories/pinned/restore')[0], 409)
+        st(fresh, 'fullcharge')
+        self.assertEqual(b.PENDING_RESTORE, {})                      # flag off: nothing automatic
+        state, raw = self._with_fake_proxy(lambda: b.restore_pinned())
+        self.assertEqual(state['target'], NEW)
+        self.assertEqual(json.loads(raw)['data']['cleanId'], NEW)
+        b.RESTORE.clear(); b.RESTORE['state'] = 'idle'
+        with self.assertRaisesRegex(ValueError, 'not pinned'): b.restore_pinned(OLD)
+        b.ENABLE_RESTORE = False
+        try:
+            self.assertEqual(self.http('POST', '/api/stories/pinned/restore')[0], 403)
+        finally: b.ENABLE_RESTORE = True
+        b.STATE.unpin_story(NEW)
+        code, r = self.http('POST', '/api/stories/pinned/restore')
+        self.assertEqual(code, 409); self.assertIn('no pinned map', r['error'])
+
+    def test_alert_without_pin_suggests_pinning(self):
+        _, _, alerts = self._replace_map()
+        self.assertIn('pin your home map', alerts[0]['message'])
+        self.assertIsNone(alerts[0]['restore_target'])
+
+    def test_auto_restore_pinned_flag(self):
+        self.assertFalse(os.environ.get('S8_AUTO_RESTORE_PINNED'))
+        self.assertFalse(b.AUTO_RESTORE_PINNED)                     # off by default
+        write_story(NEW, md5='b' * 32); b.STATE.pin_story(NEW)
+        b.AUTO_RESTORE_PINNED = True
+        sent = []; orig = b.restore_story
+        b.restore_story = lambda cid: sent.append(cid) or {'state': 'sent', 'target': cid}
+        try:
+            fresh, st, alerts = self._replace_map()
+            self.assertIn('Auto-restore is on', alerts[0]['message'])
+            self.assertEqual(b.PENDING_RESTORE['target'], NEW)
+            st(fresh, 'sweep'); st(fresh, 'backcharge')
+            self.assertEqual(sent, [])                               # only once docked
+            st(fresh, 'charge')
+            self.assertEqual(sent, [NEW]); self.assertEqual(b.PENDING_RESTORE, {})
+            st(fresh, 'fullcharge')
+            self.assertEqual(sent, [NEW])                            # one attempt per incident
+            self.assertTrue(any('auto-restored' in e['summary'] for e in b.STATE.events(limit=20)))
+        finally:
+            b.restore_story = orig; b.AUTO_RESTORE_PINNED = False
 
 
 if __name__ == '__main__':

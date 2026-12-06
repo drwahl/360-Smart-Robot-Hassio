@@ -192,4 +192,10 @@ class LocalTests(unittest.TestCase):
         with self.assertRaises(ValueError): settings('volume',11)
         with self.assertRaises(ValueError): settings('led',1)
 
+def load_tests(loader, tests, pattern):
+    """Map-lifecycle tests live in test_s8_maps; include them in the standard test command."""
+    import test_s8_maps
+    tests.addTests(loader.loadTestsFromModule(test_s8_maps))
+    return tests
+
 if __name__=='__main__': unittest.main()

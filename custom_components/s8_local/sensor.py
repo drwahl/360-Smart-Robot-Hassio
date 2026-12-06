@@ -60,7 +60,28 @@ async def async_setup_entry(hass,entry,async_add_entities):
     _rename_legacy_entity_ids(hass)
     async_add_entities([S8Sensor(coord,*args) for args in FIELDS]+[
         MaterialSensor(coord,name) for name in ('filter','mainBrush','sideBrush','sensor')]+
-        [LastClean(coord), Zones(coord)])
+        [LastClean(coord), Zones(coord), Events(coord)])
+
+
+class Events(CoordinatorEntity,SensorEntity):
+    """Latest robot event (mode/map changes, notices, commands from HA or the 360 app).
+    The last 25 are in the `events` attribute; the bridge keeps 30 days at /api/events."""
+    _attr_has_entity_name=True
+    _attr_name='Last event'
+    _attr_unique_id='360_s8_last_event'
+    _attr_icon='mdi:text-box-search-outline'
+    def __init__(self,coordinator):
+        super().__init__(coordinator)
+        self._attr_device_info=device_info()
+    def _ev(self): return self.coordinator.data.get('events') or []
+    @property
+    def native_value(self):
+        ev=self._ev()
+        return ev[0]['summary'][:250] if ev else None
+    @property
+    def extra_state_attributes(self):
+        return {'events':[{'time':e['time'],'kind':e['kind'],'source':e['source'],'summary':e['summary']}
+                          for e in self._ev()]}
 
 
 class Zones(CoordinatorEntity,SensorEntity):

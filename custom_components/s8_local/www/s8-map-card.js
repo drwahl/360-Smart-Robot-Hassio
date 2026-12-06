@@ -19,15 +19,17 @@ const ZONE_STYLE = {
   no_go: { stroke: '#e00000', fill: 'rgba(224,0,0,0.22)', label: 'No-go' },
   no_mop: { stroke: '#0050f0', fill: 'rgba(0,80,240,0.20)', label: 'No-mop' },
   wall: { stroke: '#e00000', fill: 'none', label: 'Wall' },
+  area: { stroke: '#00a050', fill: 'rgba(0,170,80,0.18)', label: 'Clean area' },  // zone clean (not saved)
 };
 const SCALE = 2; // must match the bridge's /api/card/floor.png scale
-const CARD_BUILD = '3';
+const CARD_BUILD = '5';
 
 class S8MapCard extends HTMLElement {
   setConfig(config) {
     this._config = { title: 'Map', refresh: 15, ...config };
     this._mode = 'view';       // view | clean | draw_no_go | draw_no_mop | draw_wall
     this._selRooms = new Set();
+    this._areas = [];          // zone-clean boxes being drawn: [[x1,y1,x2,y2] mm, ...]
     this._selZone = null;
     this._draft = null;        // {start:[x,y], end:[x,y]} in image px while drawing
     this._pending = null;      // {action, points?, type?, zone_id?, since, sent} until the robot's map confirms
@@ -240,9 +242,12 @@ class S8MapCard extends HTMLElement {
     this.$('.bar').innerHTML =
       b('view', 'View', m === 'view') +
       b('clean', 'Clean rooms', m === 'clean') +
+      b('area', 'Clean area', m === 'area') +
       (admin ? b('draw_no_go', '＋ No-go', m === 'draw_no_go', this._pending) + b('draw_no_mop', '＋ No-mop', m === 'draw_no_mop', this._pending) +
         b('draw_wall', '＋ Wall', m === 'draw_wall', this._pending) + b('undo', '↶ Undo', false, !snaps.length || this._busy || this._pending) : '') +
-      (m === 'clean' ? b('go', `Clean selected (${this._selRooms.size})`, false, !this._selRooms.size || this._busy) : '');
+      (m === 'clean' ? b('go', `Clean selected (${this._selRooms.size})`, false, !this._selRooms.size || this._busy) : '') +
+      (m === 'area' ? b('go_area', `Start (${this._areas.length})`, false, !this._areas.length || this._busy) +
+        b('clear_area', 'Clear', false, !this._areas.length || this._busy) : '');
     this.$('.bar').querySelectorAll('button').forEach((el) => el.addEventListener('click', () => this._action(el.dataset.a)));
   }
 
@@ -282,11 +287,22 @@ class S8MapCard extends HTMLElement {
                   stroke-width="3" paint-order="stroke" pointer-events="none">${this._esc(z.label)}</text>`;
       }
     }
-    // dock (grid cell coordinates, mirrored like the renderer)
+    // dock: [x, y] mm (learned from where the robot sits while charging)
     if (d.dock) {
-      const f = d.frame; const x = (f.width - d.dock[0]) * SCALE, y = d.dock[1] * SCALE;
-      out += `<circle cx="${x}" cy="${y}" r="9" fill="#00b400" stroke="#fff" stroke-width="2"><title>Dock</title></circle>`;
+      const [x, y] = this._px(d.dock);
+      out += `<g pointer-events="none"><circle cx="${x}" cy="${y}" r="11" fill="#00b400" stroke="#fff" stroke-width="3"/>
+                <path d="M${x - 5} ${y + 1} L${x} ${y - 5} L${x + 5} ${y + 1} M${x - 3.5} ${y} V${y + 5} H${x + 3.5} V${y}"
+                  fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><title>Dock</title></g>`;
     }
+    // zone-clean boxes (numbered, tap to remove)
+    this._areas.forEach((r, i) => {
+      const [a, b] = [this._px([r[0], r[1]]), this._px([r[2], r[3]])];
+      const x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.abs(b[0] - a[0]), h = Math.abs(b[1] - a[1]);
+      out += `<rect data-area="${i}" x="${x}" y="${y}" width="${w}" height="${h}" fill="rgba(0,170,80,.22)"
+                stroke="#00a050" stroke-width="3" style="cursor:pointer"/>`;
+      out += `<text x="${x + w / 2}" y="${y + h / 2 + 7}" font-size="22" font-weight="bold" text-anchor="middle"
+                fill="#00703a" stroke="#fff" stroke-width="3" paint-order="stroke" pointer-events="none">${i + 1}</text>`;
+    });
     // draft shape
     if (this._draft) {
       const [a, b] = [this._draft.start, this._draft.end];
@@ -345,9 +361,13 @@ class S8MapCard extends HTMLElement {
   _down(e) {
     if (!this._data || this._busy) return;
     const t = e.target;
-    if (this._mode.startsWith('draw_')) {
+    if (this._mode === 'area' && t.dataset.area !== undefined) {   // tap a box to remove it
+      this._areas.splice(+t.dataset.area, 1); this._render(); return;
+    }
+    if (this._mode.startsWith('draw_') || this._mode === 'area') {
+      if (this._mode === 'area' && this._areas.length >= 5) { this._msg = 'At most 5 areas.'; this._render(); return; }
       const p = this._imgPoint(e);
-      this._draft = { type: this._mode.slice(5), start: p, end: p };
+      this._draft = { type: this._mode === 'area' ? 'area' : this._mode.slice(5), start: p, end: p };
       this.$('svg').setPointerCapture(e.pointerId);
       this._render();
       return;
@@ -375,6 +395,15 @@ class S8MapCard extends HTMLElement {
     const [a, b] = [d.start, d.end];
     const tooSmall = Math.hypot(b[0] - a[0], b[1] - a[1]) < 8;
     if (tooSmall) { this._msg = 'Drag to draw (shape too small).'; this._render(); return; }
+    if (d.type === 'area') {
+      const [x1, y1] = this._mm(a), [x2, y2] = this._mm(b);
+      if (Math.abs(x2 - x1) < 300 || Math.abs(y2 - y1) < 300) {
+        this._msg = 'Area too small (min 0.3 m each side).'; this._render(); return;
+      }
+      this._areas.push([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]);
+      this._msg = `${this._areas.length} area(s). Draw more, tap one to remove, or press Start.`;
+      this._render(); return;
+    }
     let points;
     if (d.type === 'wall') points = [this._mm(a), this._mm(b)];
     else {
@@ -390,6 +419,8 @@ class S8MapCard extends HTMLElement {
 
   async _action(a) {
     if (a === 'go') return this._cleanRooms();
+    if (a === 'go_area') return this._cleanAreas();
+    if (a === 'clear_area') { this._areas = []; this._msg = 'Draw a box around the area to clean.'; this._render(); return; }
     if (a === 'undo') {
       const s = (this._data.snapshots || [])[0];
       if (s && confirm('Undo the last zone change?')) await this._zone('restore', { snapshot: s.id });
@@ -398,9 +429,27 @@ class S8MapCard extends HTMLElement {
     this._mode = a;
     this._selZone = null;
     if (a !== 'clean') this._selRooms.clear();
+    if (a !== 'area') this._areas = [];
     this._msg = a.startsWith('draw_') ? 'Drag on the map to draw. You can label it afterwards.' :
-      a === 'clean' ? 'Tap rooms to select them.' : '';
+      a === 'clean' ? 'Tap rooms to select them.' :
+      a === 'area' ? 'Draw a box around the area to clean (up to 5), then press Start.' : '';
     this._render();
+  }
+
+  async _cleanAreas() {
+    const n = this._areas.length;
+    if (!n || !confirm(`Start cleaning ${n} area${n > 1 ? 's' : ''}? The robot will leave the dock.`)) return;
+    this._busy = true; this._err = ''; this._actionErr = false;
+    const t0 = Date.now();
+    const tick = setInterval(() => { this._msg = `Starting zone clean… ${Math.round((Date.now() - t0) / 1000)} s`; this._render(); }, 1000);
+    try {
+      await this._hass.callWS({ type: 's8_local/clean_areas', rects: this._areas });
+      this._msg = `Zone clean started (${n} area${n > 1 ? 's' : ''}). Use the vacuum card to pause or send it home.`;
+      this._areas = []; this._mode = 'view';
+    } catch (e) { this._err = `Failed: ${e.message || e}`; this._actionErr = true; }
+    clearInterval(tick);
+    this._busy = false; this._render();
+    if (this._actionErr) setTimeout(() => { this._err = ''; this._actionErr = false; this._render(); }, 10000);
   }
 
   async _zone(action, payload) {

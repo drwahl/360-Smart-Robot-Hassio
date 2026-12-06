@@ -17,6 +17,18 @@ import s8_bridge as b  # noqa: E402
 OLD, NEW = 'SN1-1600000100', 'SN1-1600000200'
 
 
+def put_mapped_story(cid=NEW):
+    """A saved map with one 4x4 m room around the origin, so the robot at pos [100, 100] is 'in a
+    mapped room' (needed by the start / auto-wake safety guard)."""
+    import base64
+    blob = bytes([0xf0, 1]) + bytes([127] * 16)
+    b.STATE.put_map({'mapId': 9, 'cleanId': cid, 'width': 4, 'height': 4, 'resolution': 0.05,
+                     'x_min': 0.0, 'y_min': 0.0, 'lz4_len': len(blob), 'map': base64.b64encode(blob).decode(),
+                     'smartArea': {'value': [{'id': 0, 'name': base64.b64encode(b'Room').decode(),
+                                              'vertexs': [[-2000, -2000], [2000, -2000], [2000, 2000], [-2000, 2000]]}]},
+                     'area': []})
+
+
 def write_story(cid, md5='0'*32):
     Path(b.STORY_DIR, cid + '.json').write_text(json.dumps(
         {'clean_id': cid, 'md5': md5, 'size': 1, 'host': 'usw-clean-smartiot.oss-us-west-1.aliyuncs.com'}))
@@ -38,6 +50,9 @@ class BridgeTests(unittest.TestCase):
     def setUp(self):
         b.RESTORE.clear(); b.RESTORE['state'] = 'idle'
         for f in Path(b.STORY_DIR).iterdir(): f.unlink()
+        put_mapped_story(NEW)
+        b.STATE.db.execute("DELETE FROM state WHERE key IN ('active_map_seen','map_switch_expected')"); b.STATE.db.commit()
+        b.STATE.current.pop('active_map_seen', None); b.STATE.current.pop('map_switch_expected', None)
 
     def test_listing_merges_captured_files(self):
         write_story(OLD); write_story(NEW)
@@ -52,7 +67,7 @@ class BridgeTests(unittest.TestCase):
         write_story(OLD)
         b.STATE.update_status({'mode': 'fullcharge', 'cleanId': OLD})
         with self.assertRaisesRegex(ValueError, 'already in use'): b.restore_story(OLD)
-        b.STATE.update_status({'mode': 'totalClean', 'cleanId': NEW})
+        b.STATE.update_status({'mode': 'totalClean', 'cleanId': NEW, 'pos': [100, 100]})
         with self.assertRaisesRegex(ValueError, 'docked'): b.restore_story(OLD)
         b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
         with self.assertRaisesRegex(ValueError, 'no captured'): b.restore_story('SN1-5')
@@ -91,6 +106,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_command_gates(self):
         b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW, 'pos': [100, 100]})
         b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
         with self.assertRaisesRegex(PermissionError, 'disabled'): b.send_command('action', 'start', {})
         b.ENABLE_COMMANDS = True
@@ -113,7 +129,7 @@ class BridgeTests(unittest.TestCase):
         import time as _t
         b.STATE.current['link'] = {'robot_connected': True}
         b.ENABLE_COMMANDS = True
-        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
         t0 = _t.monotonic()
         # Settings and schedule writes fail fast without auto-wake
         with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.send_command('setting', 'auto_boost', {'value': False})
@@ -129,7 +145,7 @@ class BridgeTests(unittest.TestCase):
         import s8_local
         s8_local.load_code_table(Path(__file__).with_name('error_codes.json'))
         self.assertEqual(s8_local.describe_code('notice', 6203)[0], 'sleep')
-        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW})
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
         self.assertFalse(b.robot_asleep())
         b.ENABLE_COMMANDS = False
 
@@ -137,16 +153,16 @@ class BridgeTests(unittest.TestCase):
         """auto_wake: start, wait for wake, pause, then the real command."""
         b.STATE.current['link'] = {'robot_connected': True}
         b.ENABLE_COMMANDS = True
-        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
         sent = []
         orig = b._raw_send
 
         def fake_send(info, data):
             sent.append(info)
             if info == '21005':  # robot wakes ~a moment after start
-                threading.Timer(0.3, lambda: b.STATE.update_status({'mode': 'sweep', 'cleanId': NEW})).start()
+                threading.Timer(0.3, lambda: b.STATE.update_status({'mode': 'sweep', 'cleanId': NEW, 'pos': [100, 100]})).start()
             if info == '21017':
-                threading.Timer(0.2, lambda: b.STATE.update_status({'mode': 'pause', 'cleanId': NEW})).start()
+                threading.Timer(0.2, lambda: b.STATE.update_status({'mode': 'pause', 'cleanId': NEW, 'pos': [100, 100]})).start()
         b._raw_send = fake_send
         try:
             r = b.send_command('setting', 'auto_boost', {'value': False, 'auto_wake': True})
@@ -155,7 +171,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(sent, ['21005', '21017', '21024'])
         self.assertGreater(r['woke_robot_s'], 0)
         # failed wake -> clear error, real command never sent
-        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW})
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
         sent.clear(); b._raw_send = lambda i, d: sent.append(i)
         old_timeout = b.WAKE_TIMEOUT; b.WAKE_TIMEOUT = 1
         try:
@@ -164,7 +180,7 @@ class BridgeTests(unittest.TestCase):
         finally:
             b._raw_send = orig; b.WAKE_TIMEOUT = old_timeout
         self.assertEqual(sent, ['21005'])
-        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW})
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
         b.ENABLE_COMMANDS = False
 
     def test_zone_write_snapshot_and_restore(self):
@@ -222,6 +238,104 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'rejected'): b.change_zones('clear')
         finally:
             b.robot_request = orig; b.ENABLE_COMMANDS = False
+
+    def test_clean_areas(self):
+        import base64
+        grid = bytes([127] * 16); blob = bytes([0xf0, 1]) + grid
+        m = {'mapId': 9, 'cleanId': 'SN1-77', 'width': 4, 'height': 4, 'resolution': 0.05, 'x_min': 0.0,
+             'y_min': 0.0, 'lz4_len': len(blob), 'map': base64.b64encode(blob).decode(),
+             'smartArea': {'value': [{'id': 0, 'name': base64.b64encode(b'R').decode(),
+                                      'vertexs': [[-2000, -2000], [2000, -2000], [2000, 2000], [-2000, 2000]]}]},
+             'area': [{'id': 0, 'active': 'line', 'forbidType': 'all', 'name': 'rect0', 'vertexs': [[0, 0], [9, 9]]},
+                      {'id': 2, 'active': 'forbid', 'forbidType': 'all', 'name': 'rect2',
+                       'vertexs': [[0, 0], [5, 0], [5, 5], [0, 5]]}]}
+        b.STATE.put_map(m)
+        # asleep in a mapped room: zone clean must still go
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': 'SN1-77', 'pos': [100, 100]})
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.ENABLE_COMMANDS = True
+        sent = []; orig = b.robot_request
+        def fake(info, data, timeout=45, auto_wake=False, wakes=False):
+            sent.append((info, data, wakes))
+            return {'cmds': [{'message': 'ok', 'infoType': 21023}, {'message': 'ok', 'infoType': 21005}]}
+        b.robot_request = fake
+        try:
+            r = b.clean_areas([[-5482, -240, -3482, 1759]])
+            info, cmd, wakes = sent[-1]
+            self.assertEqual((info, wakes, r['started']), ('30000', True, True))
+            area = cmd['cmds'][0]['data']['extraAreas'][0]
+            self.assertEqual((area['id'], area['name']), (3, 'rect3'))  # next free id after existing zones
+            self.assertEqual(cmd['cmds'][0]['data']['cleanId'], [-2])
+            self.assertEqual(b.LAST_COMMAND['name'], 'clean_areas')
+        finally:
+            b.robot_request = orig; b.ENABLE_COMMANDS = False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': 'SN1-77'})
+            b.STATE.db.execute("DELETE FROM stories WHERE clean_id='SN1-77'"); b.STATE.db.commit()
+
+    def test_unsafe_start_and_wake_refused_off_map(self):
+        """The 2026-12-04 incident: starting off the saved map made the robot build a new map."""
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.ENABLE_COMMANDS = True
+        try:
+            # idle in the office: outside every room of its map
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [6930, 3194]})
+            with self.assertRaisesRegex(b.UnsafeStart, 'outside the rooms'): b.send_command('action', 'start', {})
+            with self.assertRaisesRegex(b.UnsafeStart, 'outside the rooms'): b.clean_areas([[0, 0, 500, 500]])
+            # dock (21012) is still allowed, and force=true overrides the guard
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'dock', {}))
+            self.assertEqual(json.loads(raw)['infoType'], '21012')
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'start', {'force': True}))
+            self.assertEqual(json.loads(raw)['infoType'], '21005')
+            # no map loaded / unknown position
+            b.STATE.update_status({'mode': 'idle', 'cleanId': '', 'pos': [0, 0]})
+            with self.assertRaisesRegex(b.UnsafeStart, 'no map'): b.send_command('action', 'start', {})
+            # auto-wake refused while dormant off the map (it would send start)
+            b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [6930, 3194]})
+            with self.assertRaisesRegex(b.RobotAsleep, 'auto-wake refused'):
+                b.send_command('setting', 'auto_boost', {'value': False, 'auto_wake': True})
+            # docked: start always allowed
+            b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW, 'pos': [6930, 3194]})
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'start', {}))
+            self.assertEqual(json.loads(raw)['infoType'], '21005')
+            ev = [e['summary'] for e in b.STATE.events(limit=50)]
+            self.assertTrue(any('refused' in s for s in ev))
+        finally:
+            b.ENABLE_COMMANDS = False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_map_replacement_detected_and_alerted(self):
+        seq0, _ = b.wait_alerts(10**9, 0)
+        st = lambda cid, mode='sweep': b.ingest({'robot_connected': True, 'data': {'infoType': 20001,
+                                                 'data': {'mode': mode, 'cleanId': cid, 'pos': [100, 100]}}})
+        st(NEW)                                   # first observation: no alert
+        import time as _t
+        fresh = f'SN1-{int(_t.time()) - 60}'      # robot just started a brand-new map
+        st(fresh)
+        seq, alerts = b.wait_alerts(seq0, 1)
+        self.assertTrue(any('NEW map' in a['message'] for a in alerts), alerts)
+        st('', 'idle')                            # then dropped it entirely
+        _, alerts = b.wait_alerts(seq, 1)
+        self.assertTrue(any('lost its map' in a['message'] for a in alerts), alerts)
+        # an app-initiated changeMap via the cloud is expected: logged, no alert
+        b.ingest({'origin': 'server', 'data': {'infoType': '21025', 'data': json.dumps(
+            {'cmd': 'changeMap', 'cleanId': OLD, 'downUrl': 'https://x/y?Signature=SECRET', 'md5': '0' * 32})}})
+        seq2, _ = b.wait_alerts(10**9, 0)
+        st(OLD, 'fullcharge')
+        _, none = b.wait_alerts(seq2, 0.2)
+        self.assertEqual(none, [])
+        ev = b.STATE.events(limit=30)
+        self.assertTrue(any(e['kind'] == 'map' and '[expected]' in e['summary'] for e in ev))
+        cloud = [e for e in ev if e['source'] == 'cloud']
+        self.assertTrue(cloud and 'SECRET' not in json.dumps(cloud))   # signed URLs never stored
+
+    def test_status_reply_counts_as_status_and_learns_dock(self):
+        # Reply to our own 20001 poll (what the proxy forwards as cmd_response)
+        b.ingest({'robot_connected': True, 'data': {'cmd_response': {'taskid': 't', 'infoType': '20001', 'result': {
+            'message': 'ok', 'infoType': 20001,
+            'data': {'mode': 'fullcharge', 'pos': [-28, 27], 'phi': -3121, 'cleanId': 'SN1-DOCK'}}}}})
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'fullcharge')
+        self.assertEqual(b.STATE.dock('SN1-DOCK')['pos'], [-28, 27])
+        self.assertGreater(b.STATE.current.get('status_at', 0), 0)
 
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path

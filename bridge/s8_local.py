@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS zone_snapshots (
 CREATE TABLE IF NOT EXISTS zone_labels (
  story_id TEXT NOT NULL, geom TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY(story_id, geom)
 );
+-- Durable troubleshooting log: mode/map changes, robot notices and errors, commands (who sent
+-- them: ha = this bridge, cloud = 360 app/cloud). Pruned to EVENT_RETENTION_DAYS.
+CREATE TABLE IF NOT EXISTS events (
+ id INTEGER PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL, source TEXT,
+ summary TEXT NOT NULL, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS events_at ON events(at);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean', 'pointClean'}  # S8 reports 'sweep' while cleaning
@@ -167,10 +174,11 @@ def map_frame(data: dict) -> dict:
             'mirror_x': True}
 
 
-def render_map(data: dict, scale: int = 3, overlays: bool = True) -> bytes:
+def render_map(data: dict, scale: int = 3, overlays: bool = True, dock_mm=None) -> bytes:
     """Render in the Android app's orientation (confirmed on the S8): grid rows in
     stored order, x mirrored. Overlays use the same transform; labels drawn upright.
-    overlays=False gives the bare floor plan for the interactive card."""
+    overlays=False gives the bare floor plan for the interactive card.
+    dock_mm: [x, y] in mm (from Store.dock()); chargeHandlePos is not usable as-is."""
     w, h = int(data['width']), int(data['height'])
     grid = unpack_grid(data)
     palette = {0: (45,45,45), 127: (215,215,215), 255: (255,255,255)}
@@ -203,10 +211,9 @@ def render_map(data: dict, scale: int = 3, overlays: bool = True) -> bytes:
             draw.line(points, fill=color, width=4)
         elif len(points) >= 3:
             draw.polygon(points, fill=color[:3]+(65,), outline=color)
-    if data.get('chargeHandlePos'):
-        c, r = data['chargeHandlePos']  # observed grid-cell coordinates
-        x, y = (w - c)*scale, r*scale
-        draw.ellipse((x-5,y-5,x+5,y+5), fill=(0,190,0,255))
+    if dock_mm:
+        x, y = px(dock_mm)
+        draw.ellipse((x-7,y-7,x+7,y+7), fill=(0,190,0,255), outline=(255,255,255,255), width=2)
     out = io.BytesIO(); im.save(out, format='PNG'); return out.getvalue()
 
 
@@ -237,6 +244,21 @@ class Store:
                             'ON CONFLICT(clean_id) DO UPDATE SET observed_at=excluded.observed_at,map_id=excluded.map_id,data=excluded.data',
                             (cid, created_from_clean_id(cid), now, data['mapId'], payload))
         self.db.commit()
+
+    # ---- dock position --------------------------------------------------------
+    # The robot's chargeHandlePos is NOT in map-grid cells (verified on the S8: read as cells it
+    # lands ~4 m from where the robot actually docks). The reliable source is the robot's own
+    # status `pos` (mm) while it reports charge/fullcharge, so remember that per map.
+    def note_dock(self, status):
+        if status.get('mode') not in ('charge', 'fullcharge'): return
+        pos, cid = status.get('pos'), status.get('cleanId')
+        if not cid or not isinstance(pos, list) or len(pos) != 2: return
+        key = f'dock:{cid}'
+        new = {'pos': [int(pos[0]), int(pos[1])], 'phi': status.get('phi'), 'seen_at': int(time.time())}
+        if self.get_state(key).get('pos') != new['pos']: self.set_state(key, new)
+
+    def dock(self, clean_id):
+        return self.get_state(f'dock:{clean_id}') or None
 
     # ---- multi-story maps -------------------------------------------------
     def stories(self):
@@ -319,6 +341,7 @@ class Store:
     def update_status(self, data):
         old = self.get_state('status')
         self.set_state('status', data)
+        self.note_dock(data)
         # A run is active while the robot is in a working mode. cleanTime/cleanArea are
         # the robot's counters for the *current/last* run; they are only trusted if they
         # moved during the session (otherwise they are stale values from a previous run).
@@ -349,6 +372,56 @@ class Store:
         return [dict(zip(cols,row)) for row in self.db.execute(
             'SELECT id,started_at,ended_at,clean_id,mode,area,duration,map_id,end_mode FROM sessions '
             'ORDER BY id DESC LIMIT ?', (min(int(limit),500),))]
+
+    # ---- event log (troubleshooting) -------------------------------------------
+    EVENT_RETENTION_DAYS = 30
+
+    def log_event(self, kind, summary, source=None, detail=None, at=None):
+        at = at or time.time()
+        self.db.execute('INSERT INTO events(at,kind,source,summary,detail) VALUES (?,?,?,?,?)',
+                        (at, kind, source, summary[:300],
+                         json.dumps(detail)[:4000] if detail is not None else None))
+        self._events_since_prune = getattr(self, '_events_since_prune', 0) + 1
+        if self._events_since_prune >= 500:
+            self._events_since_prune = 0
+            self.db.execute('DELETE FROM events WHERE at < ?', (at - self.EVENT_RETENTION_DAYS * 86400,))
+        self.db.commit()
+
+    def events(self, since=None, limit=200, kind=None):
+        q, args = 'SELECT id,at,kind,source,summary,detail FROM events WHERE 1=1', []
+        if since: q += ' AND at >= ?'; args.append(float(since))
+        if kind: q += ' AND kind = ?'; args.append(kind)
+        q += ' ORDER BY id DESC LIMIT ?'; args.append(min(int(limit), 2000))
+        return [{'id': r[0], 'at': r[1], 'time': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(r[1])),
+                 'kind': r[2], 'source': r[3], 'summary': r[4],
+                 'detail': json.loads(r[5]) if r[5] else None} for r in self.db.execute(q, args)]
+
+    # ---- map replacement detection ---------------------------------------------
+    def map_switch_expected(self, clean_id, seconds=300):
+        """Record that we (or the app via the cloud) asked for a map change, so the
+        resulting cleanId change is not flagged as the robot replacing its map."""
+        self.set_state('map_switch_expected', {'clean_id': clean_id, 'until': time.time() + seconds})
+
+    def check_map_change(self, status):
+        """Return a dict describing an unexpected active-map change, else None.
+
+        On the S8, starting a clean where the robot can't localise (e.g. off its map) makes it
+        build a NEW map and make it active; a failed relocalisation drops the map entirely
+        (cleanId ''). Both silently discard the saved map from the robot's point of view."""
+        cid = status.get('cleanId')
+        prev = self.get_state('active_map_seen').get('clean_id')
+        if cid is None or cid == prev: return None
+        self.set_state('active_map_seen', {'clean_id': cid, 'at': time.time()})
+        if prev is None: return None  # first observation
+        exp = self.get_state('map_switch_expected')
+        if exp and exp.get('clean_id') == cid and time.time() < exp.get('until', 0):
+            return {'kind': 'expected', 'from': prev, 'to': cid}
+        if cid == '':
+            return {'kind': 'lost', 'from': prev, 'to': cid}
+        new_t, old_t = created_from_clean_id(cid), created_from_clean_id(prev) if prev else None
+        if new_t is not None and old_t is not None and new_t > old_t and time.time() - new_t < 3 * 3600:
+            return {'kind': 'new_map', 'from': prev, 'to': cid}
+        return {'kind': 'switched', 'from': prev, 'to': cid}
 
     def update_material(self, data): self.set_state('material', data)
 

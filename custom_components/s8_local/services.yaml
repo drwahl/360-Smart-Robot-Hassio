@@ -140,3 +140,15 @@ rename_map:
       required: true
       example: Downstairs
       selector: {text: {}}
+clean_area:
+  name: Zone clean
+  description: >-
+    Clean only inside up to five boxes on the robot's active map (the app's "zone cleaning").
+    Each box is [x1, y1, x2, y2] in robot millimetres; easiest drawn with the map card's
+    "Clean area" mode. Starts the robot.
+  fields:
+    rects:
+      name: Boxes
+      required: true
+      example: [[-5482, -240, -3482, 1759]]
+      selector: {object: {}}

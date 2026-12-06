@@ -108,3 +108,37 @@ def write_ok(reply):
     """Robot reply to the composite: both sub-commands must be ok."""
     sub = {str(c.get('infoType')): c.get('message') for c in (reply or {}).get('cmds') or []}
     return sub.get('21003') == 'ok' and sub.get('21023') == 'ok'
+
+
+# ---- zone (area) cleaning: clean only inside drawn boxes ----------------------
+# Captured from the app on the S8:
+#   30000 {"cmds": [{"infoType": "21023", "data": {"cleanId": [-2], "mapId": 9, "extraAreas": [
+#            {"active": "normal", "cacheType": "cacheTypeAdd", "cleanTimes": 0, "id": 3,
+#             "material": 0, "name": "rect3", "radius": 0, "relativeRoom": -1,
+#             "vertexs": [[-3482,-240],[-5482,-240],[-5482,1759],[-3482,1759]], "waterPump": 0}]}},
+#          {"infoType": "21005", "data": {"mode": "reAppointClean"}}],
+#   "mainCmds": ["21005"]}
+# Robot: both ok, status -> mode "sweep", subMode "area". cleanId [-2] = "no rooms".
+MAX_CLEAN_AREAS = 5
+
+
+def clean_areas_command(map_id, rects, first_id=0):
+    """rects: list of [x1, y1, x2, y2] (mm). Ids follow the app (it used the next free id)."""
+    if not rects or len(rects) > MAX_CLEAN_AREAS:
+        raise ValueError(f'give 1-{MAX_CLEAN_AREAS} areas')
+    areas = []
+    for i, r in enumerate(rects):
+        z = make('no_go', rect=r)  # reuse validation / corner ordering
+        zid = first_id + i
+        areas.append({'active': 'normal', 'cacheType': 'cacheTypeAdd', 'cleanTimes': 0, 'id': zid,
+                      'material': 0, 'name': f'rect{zid}', 'radius': 0, 'relativeRoom': -1,
+                      'vertexs': z['vertexs'], 'waterPump': 0})
+    return {'cmds': [
+        {'data': {'cleanId': [-2], 'extraAreas': areas, 'mapId': map_id}, 'infoType': '21023'},
+        {'data': {'mode': 'reAppointClean'}, 'infoType': '21005'}],
+        'mainCmds': ['21005']}
+
+
+def clean_ok(reply):
+    sub = {str(c.get('infoType')): c.get('message') for c in (reply or {}).get('cmds') or []}
+    return sub.get('21023') == 'ok' and sub.get('21005') == 'ok'

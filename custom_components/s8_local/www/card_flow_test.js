@@ -58,6 +58,21 @@ const added = { id: 1, type: 'no_go', points: [[-4262, 1898], [-3167, 1898], [-3
   c.$ = (s) => (s === '.wrap' ? wrap : { clientWidth: 300 });
   localStorage._s = {}; c._fit();
   assert.strictEqual(wrap.style.width, '300px');                        // narrow screen: width-bound
+  // Zone clean: draw -> box stored in mm (normalised, min size), tap removes, start sends rects.
+  c.$ = () => null; c._render = () => {};
+  c._data = { story_id: 's', frame, rooms: [], zones: base, snapshots: [] };
+  await c._action('area');
+  assert.strictEqual(c._mode, 'area');
+  c._draft = { type: 'area', start: c._px([-3482, 1759]), end: c._px([-5482, -240]) };  // drawn "backwards"
+  await c._up();
+  assert.deepStrictEqual(c._areas, [[-5482, -240, -3482, 1759]]);
+  c._draft = { type: 'area', start: c._px([0, 0]), end: c._px([100, 100]) };          // too small
+  await c._up(); assert.strictEqual(c._areas.length, 1); assert.match(c._msg, /too small/);
+  let sent = null;
+  c._hass.callWS = async (m) => { if (m.type === 's8_local/clean_areas') sent = m; return {}; };
+  await c._cleanAreas();
+  assert.deepStrictEqual(sent.rects, [[-5482, -240, -3482, 1759]]);
+  assert.strictEqual(c._areas.length, 0); assert.strictEqual(c._mode, 'view');
   clearInterval(c._tick); clearInterval(c._timer);
   console.log('card pending-flow tests: OK');
 })().catch((e) => { console.error(e); process.exit(1); });

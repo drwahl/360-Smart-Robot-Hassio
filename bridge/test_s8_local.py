@@ -75,6 +75,17 @@ class LocalTests(unittest.TestCase):
             self.assertEqual(len(s.revisions(m['mapId'])),2)
             self.assertEqual(s.get_revision(s.revisions(m['mapId'])[0]['revision_id'])['area'][-1]['active'],'line')
 
+    def test_dock_learned_from_charging_pos(self):
+        with tempfile.TemporaryDirectory() as d:
+            s=Store(Path(d)/'state.db')
+            s.update_status({'mode':'sweep','pos':[5000,5000],'cleanId':'SN-1'})
+            self.assertIsNone(s.dock('SN-1'))                       # not charging: not the dock
+            s.update_status({'mode':'charge','pos':[-28,27],'phi':-3121,'cleanId':'SN-1'})
+            self.assertEqual(s.dock('SN-1')['pos'],[-28,27])
+            s.update_status({'mode':'idle','pos':[6930,3194],'cleanId':'SN-1'})
+            self.assertEqual(s.dock('SN-1')['pos'],[-28,27])        # leaving the dock doesn't move it
+            self.assertIsNone(s.dock('SN-2'))                       # per map
+
     def test_history_not_fabricated_from_charging(self):
         with tempfile.TemporaryDirectory() as d:
             s=Store(Path(d)/'state.db');s.update_status({'mode':'fullcharge','cleanTime':3534,'cleanId':'old'})

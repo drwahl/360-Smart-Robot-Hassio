@@ -5,7 +5,6 @@ Status as of 2026-12-04 (late evening). Items are roughly in priority order with
 ## Needs someone at the robot
 
 - [x] **Capture an app map edit.** Zones go straight to the robot (`30000` composite `21003` zone list + `21023` enabled ids). Room renames and per-room suction/water/passes are saved in 360's cloud: the robot gets `26100 areaModify` and fetches `/clean/record/getAreaSetting` through the proxy.
-- [ ] **Rename "Test" back to "Room 11"** (left over from the capture; the app's last edits landed out of order).
 - [x] **Remote wake.** No dedicated wake command exists. While dormant the robot answers reads (schedule, Wi-Fi) and pause, ignores settings, and is woken by start (~19-30 s) or dock (also queues a return-to-dock). Start/dock now pass through while asleep; settings/schedule writes either fail fast or, with `switch.*_auto_wake` on, wake it with start then pause first (live-tested: 30.5 s, setting accepted).
 - [ ] **Auto-wake movement.** Confirm how far the robot moves during the ~2 s between waking and the pause; if it's noticeable, try sending pause earlier (as soon as the start ack arrives) or test whether dock-then-stop wakes it with less movement.
 - [ ] Test a schedule write (`21001`) while dormant; if the robot accepts it, drop the auto-wake requirement for schedule changes.
@@ -31,6 +30,19 @@ Status as of 2026-12-04 (late evening). Items are roughly in priority order with
 - [ ] Map card: show the robot's live position and cleaning path.
 - [ ] Map card: edit room outlines / split / merge (needs the room write format).
 - [ ] Per-room settings (suction, water, passes): supported by the S8 (seen in `getAreaSetting`); part of **Rooms (local)** above.
+
+## Map safety / troubleshooting (from the 2026-12-05 failed schedule)
+
+- [x] Root cause: starting/waking the robot outside its saved map (office, 2026-12-04) made it build new maps; the 2026-12-05 09:00 schedule then failed to relocalise ("no map loaded").
+- [x] Start / zone clean / auto-wake refused unless docked or inside a room of the saved map (`force` overrides).
+- [x] Alert when the active map is replaced (`new_map`) or dropped (`lost`); app-initiated changeMap is recognised and not alerted.
+- [x] Bridge event log (`/api/events`, 30 days; `sensor.*_last_event`) recording mode/map changes, notices, alerts and commands with source (ha / cloud / robot).
+- [x] Proxy file logging fixed (was never attached) and rotated (10 x 10 MB); debug RX logging removed.
+- [ ] AGENTS.md for future development (write was blocked; needs approval).
+- [ ] Re-check zones and the "Room 11"/"Test" name on the restored July 2024 map.
+- [ ] Multi-robot support in proxy, bridge and integration.
+- [ ] Handle the map the robot updates after every run (revisions vs. new maps; keep the user's chosen map).
+- [ ] Live cleaning path on the map card (21011 path points / 20002 updates).
 
 ## Home Assistant integration
 

@@ -605,10 +605,38 @@ index 9e61170..2f1bef6 100644
              self.logger.error(f"Error closing socket: {e}")
 \ No newline at end of file
 diff --git a/python/mitm.py b/python/mitm.py
-index 798c284..5ac19ca 100644
+index 798c284..3b2a5bc 100644
 --- a/python/mitm.py
 +++ b/python/mitm.py
-@@ -29,25 +29,24 @@ class TcpPacketAddon:
+@@ -12,14 +12,19 @@ sh.setFormatter(CustomFormatter())
+ 
+ os.makedirs(os.environ.get("LOG_PATH", "/root/logs"), exist_ok=True)
+ 
+-logging.basicConfig(
+-    level=logging.INFO,
+-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s (%(filename)s:%(lineno)d)',
+-    handlers=[
+-      sh, 
+-      logging.FileHandler(os.path.join(os.environ.get("LOG_PATH", "/root/logs"), "360proxy.log"))
+-    ]
+-)
++# mitmproxy configures the root logger before loading this script, so basicConfig() was a
++# no-op and the old FileHandler was never attached (360proxy.log stayed empty). Attach a
++# rotating file handler explicitly so the log survives restarts (10 MB x 10 files).
++from logging.handlers import RotatingFileHandler
++_fh = RotatingFileHandler(os.path.join(os.environ.get("LOG_PATH", "/root/logs"), "360proxy.log"),
++                          maxBytes=10 * 1024 * 1024, backupCount=10)
++_fh.setLevel(logging.INFO)
++_fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
++_root = logging.getLogger()
++if not any(isinstance(h, RotatingFileHandler) for h in _root.handlers):
++    _root.addHandler(_fh)
++if _root.level == logging.NOTSET or _root.level > logging.INFO:
++    _root.setLevel(logging.INFO)
+ 
+ _LOGGER = logging.getLogger("CN360_mitm")
+ _LOGGER.addHandler(sh)
+@@ -29,25 +34,24 @@ class TcpPacketAddon:
      # Initialize the EchoServer instance
      self.echo_server = EchoServer()
        

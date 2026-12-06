@@ -69,6 +69,10 @@ RESTORE: dict = {'state': 'idle'}  # idle | sent | done | failed
 class RobotAsleep(Exception):
     """Robot is dormant and won't act on commands until woken physically."""
 
+
+class UnsafeStart(Exception):
+    """Starting here would likely make the robot replace its saved map."""
+
 # Robot commands from HA. Opt-in via S8_ENABLE_COMMANDS; settings that were never
 # exercised on the S8 additionally need S8_ENABLE_UNVERIFIED=true.
 ENABLE_COMMANDS = os.environ.get('S8_ENABLE_COMMANDS', '').lower() == 'true'
@@ -101,14 +105,49 @@ def _raw_send(info_type, data):
         sock.sendall(json.dumps({'infoType': info_type, 'data': data}).encode())
 
 
+def wake_safety_problem():
+    """Why auto-wake (start, then pause) would be unsafe right now, or None.
+
+    Starting the S8 where it can't localise makes it build a NEW map and discard the saved one
+    (this happened on 2026-12-04 from the office). Only wake when the robot is on a saved map
+    and its last known position is inside one of that map's rooms."""
+    st = STATE.get_state('status')
+    cid = st.get('cleanId')
+    if not cid: return 'robot has no map loaded'
+    m = STATE.get_story(cid)
+    if not m: return 'robot is on a map the bridge has not seen yet'
+    pos = st.get('pos')
+    if not isinstance(pos, list) or len(pos) != 2 or pos == [0, 0]:
+        return 'robot position is unknown'
+    if not any(_inside(pos, r.get('vertexs') or []) for r in (m.get('smartArea') or {}).get('value', [])):
+        return 'robot is outside the rooms of its saved map'
+    return None
+
+
+def _inside(p, poly):
+    x, y = p; inside = False; j = len(poly) - 1
+    for i in range(len(poly)):
+        xi, yi = poly[i]; xj, yj = poly[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-9) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
 def wake_robot():
     """Wake a dormant robot: start (wakes it, ~19 s) then immediately pause. The robot may
     move briefly. Returns seconds taken; raises RobotAsleep if it does not wake in time."""
     if not robot_asleep(): return 0.0
+    problem = wake_safety_problem()
+    if problem:
+        STATE.log_event('command', f'auto-wake refused: {problem}', source='ha')
+        raise RobotAsleep(f'auto-wake refused: {problem}. Starting it here could make it replace its '
+                          'saved map with a new one. Wake it with a button press instead.')
     with WAKE_LOCK:
         if not robot_asleep(): return 0.0  # another request woke it while we waited
         t0 = time.time()
         log.warning('auto-wake: robot dormant, sending start then pause')
+        STATE.log_event('command', 'auto-wake (start, then pause)', source='ha')
         _raw_send('21005', {'mode': 'totalClean'})
         deadline = t0 + WAKE_TIMEOUT
         while time.time() < deadline and robot_asleep():
@@ -151,12 +190,23 @@ def send_command(kind, name, body):
         raise PermissionError(f'{name} has not been verified on the S8 (set S8_ENABLE_UNVERIFIED=true to try it)')
     if not STATE.current.get('link', {}).get('robot_connected'):
         raise ValueError('robot is not connected to the local proxy')
+    if kind == 'action' and cmd.infoType == '21005' and not body.get('force'):
+        st = STATE.get_state('status')
+        docked = st.get('mode') in ('charge', 'fullcharge')
+        problem = None if docked else wake_safety_problem()
+        if problem:
+            STATE.log_event('command', f'{name} refused: {problem}', source='ha')
+            raise UnsafeStart(f'not starting: {problem}. Starting the robot where it cannot find its '
+                              'position makes it build a NEW map and drop the saved one. Put it on the dock '
+                              'or in a mapped room, or send again with force=true.')
     woke = ensure_awake(cmd.infoType, bool(body.get('auto_wake')))
     _raw_send(cmd.infoType, cmd.data)
     LAST_COMMAND.clear()
     LAST_COMMAND.update(kind=kind, name=name, infoType=cmd.infoType, data=cmd.data,
                         verified=cmd.verified_on_s8, at=time.time(), woke_robot_s=round(woke, 1) or None)
     log.warning('robot command sent: %s %s %s', kind, name, cmd.data)
+    STATE.log_event('command', f'{kind} {name}' + (f' (woke robot in {woke:.0f}s)' if woke else ''),
+                    source='ha', detail=cmd.data)
     return dict(LAST_COMMAND)
 
 
@@ -177,6 +227,8 @@ def restore_story(clean_id):
                                           'downUrl': url, 'md5': info['md5']}}
     with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
         sock.sendall(json.dumps(cmd).encode())
+    STATE.map_switch_expected(clean_id)
+    STATE.log_event('command', f'map restore -> {clean_id}', source='ha')
     RESTORE.clear(); RESTORE.update(state='sent', target=clean_id, at=time.time(), previous=status.get('cleanId'))
     log.warning('map change sent: %s -> %s', status.get('cleanId'), clean_id)
     return dict(RESTORE)
@@ -215,11 +267,12 @@ def _resolve_reply(msg):
             REPLY_COND.notify_all()
 
 
-def robot_request(info_type, data, timeout=45, auto_wake=False):
-    """Send a command and wait for the robot's matching /clean/cmd/response."""
+def robot_request(info_type, data, timeout=45, auto_wake=False, wakes=False):
+    """Send a command and wait for the robot's matching /clean/cmd/response.
+    wakes=True: the command contains a start (21005), which wakes a dormant robot itself."""
     if not STATE.current.get('link', {}).get('robot_connected'):
         raise ValueError('robot is not connected to the local proxy')
-    ensure_awake(info_type, auto_wake)
+    if not wakes: ensure_awake(info_type, auto_wake)
     with REPLY_LOCK:
         sent_at = time.time()
         with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
@@ -255,6 +308,7 @@ def change_schedule(op, index=None, body=None, auto_wake=False):
         current = read_schedule()
         value = ss.apply(current, op, index, body)
         log.warning('schedule %s index=%s body=%s', op, index, body)
+        STATE.log_event('command', f'schedule {op}' + (f' #{index}' if index is not None else ''), source='ha', detail=body)
         robot_request('21001', ss.write_payload(current, value), auto_wake=auto_wake)
         after = read_schedule()
         if len(after['value']) != len(value):
@@ -268,6 +322,12 @@ SCHEDULE_WRITE_LOCK = threading.Lock()
 
 # ---- no-go zones / mop-only zones / virtual walls ------------------------------
 ZONE_LOCK = threading.Lock()
+
+
+def dock_mm(m):
+    """Dock position (mm) for a map, learned from the robot's pos while it charges on that map."""
+    d = STATE.dock(m.get('cleanId')) if m else None
+    return d['pos'] if d else None
 
 
 def current_zone_map():
@@ -297,6 +357,31 @@ def list_zones():
             'snapshots': STATE.zone_snapshots(m.get('cleanId'))}
 
 
+def clean_areas(rects, auto_wake=False, force=False):
+    """Zone clean: clean only inside the given boxes (app's 21023 extraAreas + reAppointClean).
+    Like start, this wakes a dormant robot on its own (it is a 21005)."""
+    import s8_zones as sz
+    if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    if not force and STATE.get_state('status').get('mode') not in ('charge', 'fullcharge'):
+        problem = wake_safety_problem()
+        if problem:
+            raise UnsafeStart(f'not starting: {problem}. Starting here could make the robot replace its '
+                              'saved map. Put it on the dock or in a mapped room, or send with force=true.')
+    m = current_zone_map()
+    existing = sz.from_map(m.get('area'))
+    first_id = max([z['id'] for z in existing], default=-1) + 1  # app used the next free id
+    cmd = sz.clean_areas_command(m['mapId'], rects, first_id=first_id)
+    log.warning('zone clean: %d area(s) %s', len(rects), rects)
+    STATE.log_event('command', f'zone clean ({len(rects)} area(s))', source='ha', detail={'rects': rects})
+    reply = robot_request('30000', cmd, auto_wake=auto_wake, wakes=True)
+    if not sz.clean_ok(reply):
+        raise ValueError(f'robot rejected the zone clean: {json.dumps(reply)[:200]}')
+    LAST_COMMAND.clear()
+    LAST_COMMAND.update(kind='action', name='clean_areas', infoType='30000', data={'areas': rects},
+                        verified=True, at=time.time())
+    return {'started': True, 'areas': len(rects)}
+
+
 def label_zone(zone_id, label):
     import s8_zones as sz
     m = current_zone_map()
@@ -322,6 +407,8 @@ def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=
             after = sz.apply(before, op, zone_id=zone_id, kind=kind, points=points, rect=rect)
         sid = STATE.save_zone_snapshot(m.get('cleanId'), m['mapId'], before, reason=op if restore is None else f'restore {restore}')
         log.warning('zones %s id=%s kind=%s -> %d zones (snapshot %s)', op, zone_id, kind, len(after), sid)
+        STATE.log_event('command', f'zones {op}' + (f' {kind}' if kind else '') + f' -> {len(after)} zones',
+                        source='ha', detail={'snapshot': sid, 'zone_id': zone_id})
         reply = robot_request('30000', sz.write_command(m['mapId'], after), auto_wake=auto_wake)
         if not sz.write_ok(reply):
             raise ValueError(f'robot rejected the zone change: {json.dumps(reply)[:200]}')
@@ -364,13 +451,33 @@ def wait_alerts(after, timeout):
 def _ingest_locked(msg):
     data = msg.get('data') or msg.get('cache') or {}
     if not isinstance(data, dict): return
+    # Commands from the 360 cloud/app (proxy forwards them with origin=server).
+    if msg.get('origin') == 'server' and data.get('infoType') and 'cmd_response' not in data:
+        _log_cloud_command(data)
+    # Replies to our own 20001 status requests carry a full status: treat them as status.
+    r = data.get('cmd_response')
+    if isinstance(r, dict) and isinstance(r.get('result'), dict) and r['result'].get('infoType') == 20001 \
+            and isinstance(r['result'].get('data'), dict):
+        data = r['result']
     info = data.get('infoType')
     if info == 20001 and isinstance(data.get('data'),dict):
-        STATE.update_status(data['data'])
-        for a in STATE.track_status_alerts(data['data']): publish_alert(a)
+        st = data['data']
+        old = STATE.get_state('status')
+        if (old.get('mode'), old.get('subMode')) != (st.get('mode'), st.get('subMode')):
+            STATE.log_event('mode', f"{old.get('mode')} -> {st.get('mode')}"
+                            + (f" ({st.get('subMode')})" if st.get('subMode') not in (None, 'null') else ''),
+                            source='robot', detail={k: st.get(k) for k in ('mode','subMode','pos','elec','cleanId','errorState')})
+        STATE.update_status(st)
+        STATE.current['status_at'] = time.time()
+        _check_map_change(st)
+        for a in STATE.track_status_alerts(st):
+            STATE.log_event('alert', a['message'], source='robot', detail={'code': a['code'], 'src': a['source']})
+            publish_alert(a)
     elif info == 20003 and isinstance(data.get('data'),dict):
         a = STATE.track_notice(data['data'])
-        if a: publish_alert(a)
+        if a:
+            STATE.log_event('notice', a['message'], source='robot', detail={'code': a['code']})
+            publish_alert(a)
     elif info == 20002 and isinstance(data.get('data'),dict):
         try:
             STATE.put_map(data['data'])
@@ -382,15 +489,85 @@ def _ingest_locked(msg):
     STATE.current['link'] = {key:msg.get(key) for key in ('robot_connected','cloud_connected')}
 
 
+CLOUD_QUIET = {'21006', '21011', '21015', '21034', '21002', '21019', '20001', '21014'}  # polls/heartbeats
+
+
+def _log_cloud_command(data):
+    """Log commands that arrived from 360's cloud (i.e. the Android app), not from us."""
+    it = str(data.get('infoType'))
+    payload = data.get('data')
+    if isinstance(payload, str):
+        try: payload = json.loads(payload)
+        except ValueError: payload = {'raw': payload[:200]}
+    if it in CLOUD_QUIET: return
+    if it == '30000' and isinstance(payload, dict) and \
+            {str(c.get('infoType')) for c in payload.get('cmds', []) if isinstance(c, dict)} <= CLOUD_QUIET:
+        return
+    if it == '21025' and isinstance(payload, dict) and payload.get('cmd') == 'changeMap':
+        STATE.map_switch_expected(payload.get('cleanId'))  # app-initiated map change: not a replacement
+    if isinstance(payload, dict):  # never keep signed download URLs
+        payload = {k: (v.split('?')[0] if isinstance(v, str) and 'Signature=' in v else v) for k, v in payload.items()}
+    STATE.log_event('command', f'app/cloud sent {it}', source='cloud', detail=payload)
+
+
+MAP_ALERT_CODE = {'lost': -2, 'new_map': -3}
+
+
+def _check_map_change(status):
+    ch = STATE.check_map_change(status)
+    if not ch: return
+    STATE.log_event('map', f"active map {ch['from'] or '(none)'} -> {ch['to'] or '(none)'} [{ch['kind']}]",
+                    source='robot', detail=ch)
+    if ch['kind'] not in MAP_ALERT_CODE: return
+    prev = ch['from']
+    restorable = prev in story_files()
+    msg = ('The robot lost its map (no map loaded); its last map was replaced or dropped.'
+           if ch['kind'] == 'lost' else
+           'The robot started a NEW map and is no longer using the saved one.')
+    msg += (' Restore the previous map from the multi-story map list (it was saved locally).'
+            if restorable else ' The previous map is not saved locally; restore it from the 360 app.')
+    alert = STATE._raise('inferred', MAP_ALERT_CODE[ch['kind']], {'from': prev, 'to': ch['to']})
+    if alert:
+        alert['message'] = msg
+        STATE.db.execute('UPDATE alerts SET message=?, category=? WHERE id=?', (msg, 'lost', alert['id']))
+        STATE.db.execute('UPDATE alerts SET cleared_at=? WHERE id=?', (alert['raised_at'], alert['id']))
+        STATE.db.commit()
+        alert['category'] = 'lost'
+        publish_alert(alert)
+
+
+def status_poller():
+    """When the robot is docked it can go quiet for many minutes (no 20001 pushes), which
+    leaves HA's status and the learned dock position stale. Ask for status (20001, read-only,
+    answered even while dormant) whenever nothing has arrived for STATUS_POLL seconds."""
+    every = int(os.environ.get('S8_STATUS_POLL', '120'))
+    while True:
+        time.sleep(15)
+        try:
+            if not STATE.current.get('link', {}).get('robot_connected'): continue
+            last = STATE.current.get('status_at', 0)
+            if time.time() - last >= every:
+                _raw_send('20001', {})
+                STATE.current['status_at'] = time.time()  # don't hammer if no reply
+        except OSError as e:
+            log.debug('status poll failed: %s', e)
+
+
 def socket_reader():
-    """Reconnect to the proxy. Never transmit a command to the robot."""
+    """Reconnect to the proxy. Never transmit a command to the robot except the read-only
+    status poll below.
+    The proxy only writes when the robot reports something; a quiet robot (docked, status
+    interval long) is not a dead stream, so a read timeout just means "nothing new"."""
     while True:
         try:
             with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
-                sock.settimeout(30); log.info('proxy control stream connected')
+                sock.settimeout(60); log.info('proxy control stream connected')
                 buffer = b''
                 while True:
-                    chunk = sock.recv(65536)
+                    try:
+                        chunk = sock.recv(65536)
+                    except socket.timeout:
+                        continue  # idle, not broken
                     if not chunk: break
                     buffer += chunk
                     while len(buffer)>=4:
@@ -459,6 +636,10 @@ class API(BaseHTTPRequestHandler):
                                        'last_command':LAST_COMMAND or None})
             if path == '/api/stories': return self.reply(200,list_stories())
             if path == '/api/zones': return self.reply(200,list_zones())
+            if path == '/api/events':
+                q=parse_qs(urlsplit(self.path).query)
+                return self.reply(200,STATE.events(since=q.get('since',[None])[0],limit=q.get('limit',['200'])[0],
+                                                   kind=q.get('kind',[None])[0]))
             if path == '/api/card':
                 # Everything the interactive map card needs in one call.
                 import s8_zones as sz
@@ -469,7 +650,7 @@ class API(BaseHTTPRequestHandler):
                     'story_id': m.get('cleanId'), 'map_id': m['mapId'], 'frame': map_frame(m),
                     'rooms': [{'id': r['id'], 'name': r['name'], 'points': r['vertexs']} for r in meta['rooms']],
                     'zones': labelled(m.get('cleanId'), sz.from_map(m.get('area'))),
-                    'dock': m.get('chargeHandlePos'),
+                    'dock': dock_mm(m),  # [x, y] mm, learned from the robot's pos while charging
                     'robot': {'pos': status.get('pos'), 'phi': status.get('phi'), 'mode': status.get('mode')},
                     'snapshots': STATE.zone_snapshots(m.get('cleanId'), limit=5)})
             if path == '/api/card/floor.png':
@@ -483,7 +664,7 @@ class API(BaseHTTPRequestHandler):
                 cid=path[len('/api/stories/'):-4]
                 m=STATE.get_story(cid)
                 if not m: return self.reply(404,{'error':'story map not seen yet'})
-                return self.reply(200,render_map(m),'image/png')
+                return self.reply(200,render_map(m,dock_mm=dock_mm(m)),'image/png')
             if path == '/api/maps': return self.reply(200,STATE.maps())
             if path == '/api/materials': return self.reply(200,STATE.materials())
             if path == '/api/history':
@@ -504,7 +685,7 @@ class API(BaseHTTPRequestHandler):
                 if not rid.isdigit(): return self.reply(404,{'error':'not found'})
                 snapshot=STATE.get_revision(int(rid))
                 if not snapshot: return self.reply(404,{'error':'revision not found'})
-                if ext=='png': return self.reply(200,render_map(snapshot),'image/png')
+                if ext=='png': return self.reply(200,render_map(snapshot,dock_mm=dock_mm(snapshot)),'image/png')
                 return self.reply(200,snapshot)
             if path.startswith('/api/maps/'):
                 part=path[len('/api/maps/'):]
@@ -514,7 +695,7 @@ class API(BaseHTTPRequestHandler):
                 mid = None if part.startswith('current') else int(part[:-len(suffix)])
                 m=STATE.get_map(mid)
                 if not m: return self.reply(404,{'error':'map not found'})
-                if suffix=='.png': return self.reply(200,render_map(m),'image/png')
+                if suffix=='.png': return self.reply(200,render_map(m,dock_mm=dock_mm(m)),'image/png')
                 return self.reply(200,map_metadata(m))
             return self.reply(404,{'error':'not found'})
         except (KeyError,ValueError) as e:
@@ -524,14 +705,18 @@ class API(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path.startswith('/api/command/') or path.startswith('/api/setting/'):
             return self._command(path)
-        if path.startswith('/api/zones/'):  # robot round-trip: no LOCK
+        if path.startswith('/api/zones/') or path == '/api/clean_areas':  # robot round-trip: no LOCK
             if not self.auth(): return self.reply(401,{'error':'unauthorized'})
-            parts = path.split('/')[3:]  # add | <id>/delete | clear | restore/<snapshot>
+            parts = path.split('/')[3:]  # add | <id>/delete | <id>/label | clear | restore/<snapshot>
             try:
                 n=min(int(self.headers.get('Content-Length',0) or 0),8192)
                 body=json.loads(self.rfile.read(n) or b'{}') if n else {}
                 if not isinstance(body,dict): raise ValueError('body must be an object')
                 wake=bool(body.pop('auto_wake',False))
+                if path == '/api/clean_areas':
+                    rects=body.get('rects')
+                    if not isinstance(rects,list): raise ValueError('rects must be a list of [x1, y1, x2, y2]')
+                    return self.reply(202,clean_areas(rects,auto_wake=wake,force=bool(body.get('force'))))
                 if parts == ['add']:
                     return self.reply(200,change_zones('add',kind=body.get('type'),points=body.get('points'),
                                                        rect=body.get('rect'),auto_wake=wake,label=body.get('label')))
@@ -545,6 +730,7 @@ class API(BaseHTTPRequestHandler):
                 if len(parts) == 2 and parts[0] == 'restore' and parts[1].isdigit():
                     return self.reply(200,change_zones('restore',restore=int(parts[1]),auto_wake=wake))
                 return self.reply(404,{'error':'not found'})
+            except UnsafeStart as e: return self.reply(409,{'error':str(e),'unsafe_start':True})
             except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
             except PermissionError as e: return self.reply(403,{'error':str(e)})
             except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
@@ -579,6 +765,7 @@ class API(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(n) or b'{}') if n else {}
             if not isinstance(body,dict): raise ValueError('body must be an object')
             return self.reply(202,send_command(kind,name,body))
+        except UnsafeStart as e: return self.reply(409,{'error':str(e),'unsafe_start':True})
         except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
         except PermissionError as e: return self.reply(403,{'error':str(e)})
         except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
@@ -616,6 +803,7 @@ def main():
     if bind not in ('127.0.0.1','::1') and not TOKEN:
         raise SystemExit('S8_TOKEN_FILE required for non-loopback binding')
     threading.Thread(target=socket_reader,daemon=True).start()
+    threading.Thread(target=status_poller,daemon=True).start()
     server=ThreadingHTTPServer((bind,int(os.environ.get('S8_PORT','8787'))),API)
     log.info('HTTP listening on %s:%s',bind,server.server_address[1])
     server.serve_forever()

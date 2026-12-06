@@ -17,7 +17,7 @@ from . import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = '/s8_local_static/s8-map-card.js'
-CARD_VERSION = '3'
+CARD_VERSION = '5'
 
 
 def _bridge(hass):
@@ -108,6 +108,23 @@ async def ws_clean_rooms(hass, connection, msg):
     connection.send_result(msg['id'], r)
 
 
+@websocket_api.websocket_command({
+    vol.Required('type'): 's8_local/clean_areas',
+    vol.Required('rects'): vol.All([[vol.Coerce(int)]], vol.Length(min=1, max=5)),
+})
+@websocket_api.async_response
+async def ws_clean_areas(hass, connection, msg):
+    """Zone clean from the card: rects = [[x1, y1, x2, y2], ...] in robot mm."""
+    try:
+        r = await _bridge(hass).post('/api/clean_areas', {'rects': msg['rects']}, timeout=90)
+    except aiohttp.ClientResponseError as exc:
+        connection.send_error(msg['id'], 'robot_error', exc.message or str(exc.status)); return
+    except (aiohttp.ClientError, HomeAssistantError) as exc:
+        connection.send_error(msg['id'], 'failed', str(exc)); return
+    await _bridge(hass).async_request_refresh()
+    connection.send_result(msg['id'], r)
+
+
 async def async_setup_card(hass):
     """Register views, websocket commands and the card's JS (once per HA run)."""
     if hass.data.get(f'{DOMAIN}_card_ready'): return
@@ -115,7 +132,7 @@ async def async_setup_card(hass):
     hass.http.register_view(FloorView)
     await hass.http.async_register_static_paths([
         StaticPathConfig('/s8_local_static', str(Path(__file__).parent / 'www'), cache_headers=False)])
-    for cmd in (ws_card, ws_zone, ws_clean_rooms):
+    for cmd in (ws_card, ws_zone, ws_clean_rooms, ws_clean_areas):
         websocket_api.async_register_command(hass, cmd)
     from homeassistant.components.frontend import add_extra_js_url
     add_extra_js_url(hass, f'{CARD_URL}?v={CARD_VERSION}')

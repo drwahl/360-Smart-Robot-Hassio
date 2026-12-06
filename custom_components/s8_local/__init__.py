@@ -64,10 +64,12 @@ class S8Coordinator(DataUpdateCoordinator):
             stories=await self.get('/api/stories')
             alerts=await self.get('/api/alerts?limit=10')
             history=await self.get('/api/history?limit=10')
+            try: events=await self.get('/api/events?limit=25')
+            except aiohttp.ClientResponseError: events=[]
             try: zones=await self.get('/api/zones')
             except aiohttp.ClientResponseError: zones=None  # no map yet
             return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts,
-                    'history':history,'zones':zones}
+                    'history':history,'zones':zones,'events':events}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
 
@@ -204,6 +206,17 @@ def _register_services(hass):
     hass.services.async_register(DOMAIN,'rename_map',rename_map,schema=vol.Schema({
         vol.Optional('map'):cv.string, vol.Required('name'):vol.All(cv.string,vol.Length(min=1,max=64))}))
 
+    async def clean_area(call):
+        rects=call.data['rects']
+        if rects and not isinstance(rects[0],list): rects=[rects]  # a single [x1,y1,x2,y2]
+        try:
+            await _bridge().post('/api/clean_areas',{'rects':rects},timeout=90)
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8 zone clean: {exc.message}') from exc
+        await _bridge().async_request_refresh()
+    hass.services.async_register(DOMAIN,'clean_area',clean_area,schema=vol.Schema({
+        vol.Required('rects'):vol.All(cv.ensure_list,vol.Length(min=1,max=5))}))
+
 
 EVENT_ALERT = f'{DOMAIN}_alert'
 PROBLEM_CATEGORIES = {'stuck','brush','dustbin','sensor','lost'}
@@ -251,6 +264,6 @@ async def async_unload_entry(hass,entry):
         hass.data[DOMAIN].pop(f'{entry.entry_id}_schedule',None)
         if not any(k.endswith('_schedule') for k in hass.data[DOMAIN]):
             for s in ('add_schedule','update_schedule','delete_schedule','set_do_not_disturb',
-                      'add_zone','delete_zone','undo_zone_change','rename_map'):
+                      'add_zone','delete_zone','undo_zone_change','rename_map','clean_area'):
                 hass.services.async_remove(DOMAIN,s)
     return ok

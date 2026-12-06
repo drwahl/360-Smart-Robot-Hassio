@@ -68,6 +68,27 @@ class ZoneTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=str(bad)): sz.apply(zones, 'add', **bad)
         self.assertEqual(sz.apply(zones, 'clear'), [])
 
+    def test_clean_areas_matches_app_payload(self):
+        app = {"cmds": [{"data": {"cleanId": [-2], "extraAreas": [
+            {"active": "normal", "cacheType": "cacheTypeAdd", "cleanTimes": 0, "id": 3, "material": 0,
+             "name": "rect3", "radius": 0, "relativeRoom": -1,
+             "vertexs": [[-3482, -240], [-5482, -240], [-5482, 1759], [-3482, 1759]], "waterPump": 0}],
+            "mapId": 9}, "infoType": "21023"},
+            {"data": {"mode": "reAppointClean"}, "infoType": "21005"}], "mainCmds": ["21005"]}
+        cmd = sz.clean_areas_command(9, [[-5482, -240, -3482, 1759]], first_id=3)
+        self.assertEqual(cmd['mainCmds'], app['mainCmds'])
+        self.assertEqual(cmd['cmds'][1], app['cmds'][1])
+        ours, ref = cmd['cmds'][0]['data'], app['cmds'][0]['data']
+        self.assertEqual({k: v for k, v in ours.items() if k != 'extraAreas'},
+                         {k: v for k, v in ref.items() if k != 'extraAreas'})
+        a, b = ours['extraAreas'][0], ref['extraAreas'][0]
+        self.assertEqual({k: v for k, v in a.items() if k != 'vertexs'}, {k: v for k, v in b.items() if k != 'vertexs'})
+        self.assertEqual(sorted(map(tuple, a['vertexs'])), sorted(map(tuple, b['vertexs'])))  # same box
+        with self.assertRaises(ValueError): sz.clean_areas_command(9, [])
+        with self.assertRaises(ValueError): sz.clean_areas_command(9, [[0, 0, 1, 1]] * 6)
+        ok = {"cmds": [{"message": "ok", "infoType": 21023}, {"message": "ok", "infoType": 21005}]}
+        self.assertTrue(sz.clean_ok(ok)); self.assertFalse(sz.clean_ok({"cmds": [{"message": "ok", "infoType": 21023}]}))
+
     def test_write_ok(self):
         reply = {"cmds": [{"message": "ok", "infoType": 21003, "data": {}},
                           {"message": "ok", "infoType": 21023, "data": {}}], "fastCmds": [21003, 21023]}

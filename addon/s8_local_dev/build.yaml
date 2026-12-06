@@ -1,0 +1,6 @@
+# Base images per arch. Images are prebuilt by .github/workflows/build.yml with the
+# REPOSITORY ROOT as build context (`-f addon/s8_local/Dockerfile .`), so each image contains
+# the exact commit it was built from. The Supervisor pulls them (config.yaml `image:`).
+build_from:
+  amd64: ghcr.io/home-assistant/amd64-base-debian:bookworm
+  aarch64: ghcr.io/home-assistant/aarch64-base-debian:bookworm

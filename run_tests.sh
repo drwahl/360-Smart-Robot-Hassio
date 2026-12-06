@@ -14,4 +14,5 @@ cd "$(dirname "$0")"
   done )
 python3 -m py_compile custom_components/s8_local/*.py
 bash addon/s8_local/test_s8_iptables.sh
+python3 scripts/sync_dev_addon.py --check
 echo ALL-TESTS-RAN

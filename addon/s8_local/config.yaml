@@ -1,8 +1,12 @@
 name: 360 S8 Local
 version: "0.3.0"
 slug: s8_local
+# Stable channel (branch `stable`). Images are built by .github/workflows/build.yml on tag
+# vX.Y.Z and pulled by the Supervisor (no local build). `version` is bumped by
+# scripts/release.sh only. The dev add-on's config.yaml is generated from this file.
+image: ghcr.io/drwahl/{arch}-addon-s8_local
 description: Patched cn360-proxy + S8 bridge for local control of the 360 S8 robot vacuum
-url: https://github.com/drwahl/360-Smart-Robot-Hassio/tree/main/addon/s8_local
+url: https://github.com/drwahl/360-Smart-Robot-Hassio/tree/stable/addon/s8_local
 arch:
   - amd64
   - aarch64

@@ -100,7 +100,10 @@ async def ws_zone(hass, connection, msg):
 @websocket_api.async_response
 async def ws_clean_rooms(hass, connection, msg):
     try:
-        r = await _bridge(hass).post('/api/command/rooms', {'rooms': msg['rooms']})
+        from .vacuum import room_clean_path
+        b = _bridge(hass)
+        status = (b.data or {}).get('status') or {}
+        r = await b.post(room_clean_path(status), {'rooms': msg['rooms']}, timeout=90)
     except aiohttp.ClientResponseError as exc:
         connection.send_error(msg['id'], 'robot_error', exc.message or str(exc.status)); return
     except (aiohttp.ClientError, HomeAssistantError) as exc:

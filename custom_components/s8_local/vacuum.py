@@ -24,6 +24,12 @@ FAN_SPEEDS = ['quiet', 'standard', 'strong', 'max']
 WIND_POWER = {0: 'quiet', 1: 'standard', 2: 'strong', 3: 'max'}  # status windPower (unverified mapping)
 
 
+def room_clean_path(status):
+    """Room clean the app's way (bridge sets activeIds, sends 26100 start) when the bridge has
+    local room settings on (S8_ROOMS_LOCAL); otherwise the older 21005 areaClean command."""
+    return '/api/rooms/clean' if status.get('rooms_local_enabled') else '/api/command/rooms'
+
+
 class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
     _attr_has_entity_name = True
     _attr_name = None  # use the device name
@@ -104,7 +110,7 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
     async def async_clean_segments(self, segment_ids, **kwargs):
         try: ids = [int(i) for i in segment_ids]
         except ValueError as exc: raise HomeAssistantError('room ids must be integers') from exc
-        await self._send('/api/command/rooms', {'rooms': ids})
+        await self._send(room_clean_path(self._status()), {'rooms': ids})
 
     async def async_send_command(self, command, params=None, **kwargs):
         """Escape hatch: command 'edge'/'spot'/'rooms'/..., or 'setting:<name>' with params {'value': ...}."""

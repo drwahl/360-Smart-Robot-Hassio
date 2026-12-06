@@ -418,6 +418,211 @@ def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=
                 'note': 'the map in Home Assistant updates on the robot\'s next map push'}
 
 
+# ---- rooms (local): names + per-room suction/water/passes + room-clean selection ----
+# 360 keeps these in its cloud; the robot fetches them (getAreaSetting) after a 26100 push.
+# The proxy (proxy-patches/AreaSetting.py) answers that fetch from the bridge whenever the bridge
+# holds overrides for the map, and otherwise records the cloud's answer here. See s8_rooms.py.
+ENABLE_ROOMS_LOCAL = os.environ.get('S8_ROOMS_LOCAL', '').lower() == 'true'
+# Neither 26100 sent by the bridge has been exercised on the S8 yet; flip after the live test.
+ROOMS_VERIFIED = {'areaModify': False, 'start': False}
+ROOM_SNAPSHOTS_KEPT = 20
+
+
+def _rooms_keys(cid):
+    return f'rooms_cloud:{cid}', f'rooms_override:{cid}', f'rooms_snapshots:{cid}'
+
+
+def room_settings(clean_id=None):
+    """(map, effective areaSetting, overrides) for a saved map (default: the active one)."""
+    import s8_rooms as sr
+    m = STATE.get_story(clean_id) if clean_id else current_zone_map()
+    cid = clean_id or (m or {}).get('cleanId')
+    ck, ok, _ = _rooms_keys(cid)
+    cloud, ov = STATE.get_state(ck).get('setting'), STATE.get_state(ok)
+    if not m and not cloud: raise ValueError('no map or room settings known for that map')
+    return m, sr.build(m, cloud, ov), ov
+
+
+def rooms_view():
+    import s8_rooms as sr
+    m, s, ov = room_settings()
+    cid = m.get('cleanId')
+    ck, _, sk = _rooms_keys(cid)
+    return {'story_id': cid, 'map_id': s['mapId'], 'rooms': sr.describe(s), 'active_ids': s['activeIds'],
+            'local_override': sr.has_override(ov), 'cloud_copy_at': STATE.get_state(ck).get('at'),
+            'snapshots': [{k: v for k, v in x.items() if k != 'overrides'} for x in STATE.get_state(sk).get('list', [])],
+            'baseline': _baseline(m, cid), 'room_clean': 'local' if ENABLE_ROOMS_LOCAL else 'area_clean'}
+
+
+def proxy_area_setting(clean_id, log_it=True):
+    """What the proxy returns to the robot for getAreaSetting, or None = let it go to 360."""
+    import s8_rooms as sr
+    from s8_local import valid_clean_id
+    if not valid_clean_id(clean_id): raise ValueError('invalid cleanId')
+    if not sr.has_override(STATE.get_state(_rooms_keys(clean_id)[1])): return None
+    _, s, _ = room_settings(clean_id)
+    env = sr.envelope(s)
+    if log_it:
+        STATE.log_event('rooms', f'served area settings locally ({len(s["value"])} rooms, active {s["activeIds"]})',
+                        source='robot', detail={'cleanId': clean_id})
+        _note_area_fetch(clean_id)  # last: wakes the waiting writer
+    return env
+
+
+def record_cloud_area_setting(clean_id, response):
+    """Keep the bridge's copy of 360's settings in sync with app edits."""
+    import s8_rooms as sr
+    from s8_local import valid_clean_id
+    if not valid_clean_id(clean_id): raise ValueError('invalid cleanId')
+    s = sr.parse_envelope(response)
+    ck, ok, _ = _rooms_keys(clean_id)
+    with LOCK:  # short DB-only section; shares the sqlite connection with ingest/HTTP
+        old = STATE.get_state(ck).get('setting')
+        ov, dropped = sr.reconcile(STATE.get_state(ok), old, s)
+        STATE.set_state(ck, {'setting': s, 'at': time.time()})
+        if dropped:  # the app changed these after us: the app wins
+            _store_overrides(clean_id, ov, 'app edit')
+    STATE.log_event('rooms', f'recorded cloud area settings ({len(s["value"])} rooms)'
+                    + (f'; app edit replaced: {", ".join(dropped)}' if dropped else ''), source='cloud',
+                    detail={'cleanId': clean_id, 'activeIds': s.get('activeIds')})
+    # 'override': what the robot should get instead of 360's answer (merge mode), or None.
+    out = {'recorded': True, 'rooms': len(s['value']), 'dropped': dropped,
+           'override': proxy_area_setting(clean_id, log_it=False)}
+    _note_area_fetch(clean_id)
+    return out
+
+
+def _baseline(m, cid):
+    """Where the settings of rooms HA does not touch come from: 'cloud' (360's copy, recorded by the
+    proxy), 'map' (the robot's own map push carries them) or None (only defaults known)."""
+    if STATE.get_state(_rooms_keys(cid)[0]).get('setting'): return 'cloud'
+    rooms = ((m or {}).get('smartArea') or {}).get('value') or []
+    if rooms and all('windMode' in r and 'waterPump' in r for r in rooms): return 'map'
+    return None
+
+
+def _require_baseline(m):
+    if not _baseline(m, m.get('cleanId')):
+        raise ValueError("the bridge has not seen this map's room settings yet, so writing now would reset "
+                         'every other room to defaults. Open the room settings in the 360 app and save once '
+                         '(the proxy then records them), then try again.')
+
+
+def _rooms_gate(what):
+    if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    if not ENABLE_ROOMS_LOCAL: raise PermissionError('local room settings disabled (set S8_ROOMS_LOCAL=true)')
+    if not ROOMS_VERIFIED[what] and not ENABLE_UNVERIFIED:
+        raise PermissionError(f'26100 {what} from the bridge has not been verified on the S8 '
+                              '(set S8_ENABLE_UNVERIFIED=true to try it)')
+
+
+def _store_overrides(cid, new_ov, reason):
+    """Snapshot the previous overrides (undo), then store the new ones. Returns snapshot id."""
+    _, ok, sk = _rooms_keys(cid)
+    snaps = STATE.get_state(sk).get('list', [])
+    sid = (snaps[0]['id'] + 1) if snaps else 1
+    snaps = [{'id': sid, 'taken_at': int(time.time()), 'reason': reason, 'overrides': STATE.get_state(ok)}] + snaps
+    STATE.set_state(sk, {'list': snaps[:ROOM_SNAPSHOTS_KEPT]})
+    STATE.set_state(ok, new_ov)
+    return sid
+
+
+AREA_FETCH_COND = threading.Condition()
+AREA_FETCHES: dict = {}  # cleanId -> time the robot last fetched getAreaSetting (via the proxy)
+
+
+def _note_area_fetch(clean_id):
+    with AREA_FETCH_COND:
+        AREA_FETCHES[clean_id] = time.time(); AREA_FETCH_COND.notify_all()
+
+
+def _send_26100(data, auto_wake=False, wakes=False, ack_timeout=20, fetch_timeout=20):
+    """Send a 26100 push the way the cloud does and confirm it took effect: the robot acks
+    {"code": 0} and then fetches getAreaSetting through the proxy. Returns
+    {'ack': reply|None, 'fetched': bool}. Raises if the robot neither acked nor fetched."""
+    import s8_rooms as sr
+    cid = data['cleanid']; sent_at = time.time()
+    try:
+        reply = robot_request('26100', data, timeout=ack_timeout, auto_wake=auto_wake, wakes=wakes)
+        if not sr.ack_ok(reply): raise ValueError(f'robot rejected 26100 {data["cmd"]}: {json.dumps(reply)[:200]}')
+    except TimeoutError:
+        reply = None  # the ack may not come back as a cmd_response; the fetch is the real proof
+    with AREA_FETCH_COND:
+        fetched = AREA_FETCH_COND.wait_for(lambda: AREA_FETCHES.get(cid, 0) >= sent_at, timeout=fetch_timeout)
+    if reply is None and not fetched:
+        raise TimeoutError(f'robot neither acknowledged 26100 {data["cmd"]} nor fetched its room settings')
+    return {'ack': reply, 'fetched': fetched}
+
+
+def _send_area_modify(m, auto_wake):
+    import s8_rooms as sr
+    return _send_26100(sr.modify_command(m['cleanId'], m['mapId']), auto_wake=auto_wake)
+
+
+def change_room(room_id, name=None, suction=None, water=None, passes=None, auto_wake=False):
+    import s8_rooms as sr
+    _rooms_gate('areaModify')
+    with LOCK:  # short DB-only section; shares the sqlite connection with ingest/HTTP
+        m, s, ov = room_settings()
+        _require_baseline(m)
+        new_ov = sr.apply_change(ov, s, room_id, name=name, suction=suction, water=water, passes=passes)
+        sr.build(m, STATE.get_state(_rooms_keys(m['cleanId'])[0]).get('setting'), new_ov)  # validate first
+        sid = _store_overrides(m['cleanId'], new_ov, f'room {room_id}')
+        changes = {k: v for k, v in (('name', name), ('suction', suction), ('water', water), ('passes', passes))
+                   if v is not None}
+        log.warning('room %s change %s (snapshot %s)', room_id, changes, sid)
+        STATE.log_event('command', f'room {room_id} settings ' + ', '.join(f'{k}={v}' for k, v in changes.items()),
+                        source='ha', detail={'snapshot': sid, 'room': room_id, **changes})
+    # Outside LOCK: the robot's fetch comes back through the proxy endpoints, which take LOCK.
+    sent = _send_area_modify(m, auto_wake)
+    return dict(rooms_view(), snapshot=sid, robot_fetched=sent['fetched'],
+                note="the map in Home Assistant updates on the robot's next map push")
+
+
+def restore_rooms(snapshot=None, auto_wake=False):
+    """Undo: put back the overrides from a snapshot (default: the latest). An empty snapshot
+    hands the map back to 360's cloud copy."""
+    _rooms_gate('areaModify')
+    with LOCK:  # short DB-only section; shares the sqlite connection with ingest/HTTP
+        m = current_zone_map()
+        snaps = STATE.get_state(_rooms_keys(m['cleanId'])[2]).get('list', [])
+        snap = next((x for x in snaps if snapshot is None or x['id'] == snapshot), None)
+        if not snap: raise ValueError('no such room-settings snapshot for the active map')
+        sid = _store_overrides(m['cleanId'], snap['overrides'], f"restore {snap['id']}")
+        STATE.log_event('command', f"room settings restored from snapshot {snap['id']}", source='ha',
+                        detail={'snapshot': sid})
+    sent = _send_area_modify(m, auto_wake)
+    return dict(rooms_view(), snapshot=sid, robot_fetched=sent['fetched'])
+
+
+def clean_rooms(rooms, auto_wake=False, force=False):
+    """Room clean the app's way: set activeIds, then 26100 start (robot fetches getAreaSetting)."""
+    import s8_rooms as sr
+    _rooms_gate('start')
+    if not STATE.current.get('link', {}).get('robot_connected'):
+        raise ValueError('robot is not connected to the local proxy')
+    if not force and STATE.get_state('status').get('mode') not in ('charge', 'fullcharge'):
+        problem = wake_safety_problem()
+        if problem:
+            STATE.log_event('command', f'room clean refused: {problem}', source='ha')
+            raise UnsafeStart(f'not starting: {problem}. Starting here could make the robot replace its '
+                              'saved map. Put it on the dock or in a mapped room, or send with force=true.')
+    with LOCK:  # short DB-only section; shares the sqlite connection with ingest/HTTP
+        m, s, ov = room_settings()
+        _require_baseline(m)
+        new_ov = sr.select_rooms(ov, s, rooms)
+        sid = _store_overrides(m['cleanId'], new_ov, f'select rooms {new_ov["activeIds"]}')
+        STATE.log_event('command', f'room clean {new_ov["activeIds"]}', source='ha',
+                        detail={'rooms': new_ov['activeIds'], 'snapshot': sid})
+        log.warning('room clean (local): %s', new_ov['activeIds'])
+    # Like 21005, a start wakes a dormant robot itself (unverified for 26100).
+    sent = _send_26100(sr.start_command(m['cleanId']), auto_wake=auto_wake, wakes=True)
+    LAST_COMMAND.clear()
+    LAST_COMMAND.update(kind='action', name='clean_rooms', infoType='26100', data={'rooms': new_ov['activeIds']},
+                        verified=ROOMS_VERIFIED['start'], at=time.time())
+    return {'started': True, 'rooms': new_ov['activeIds'], 'robot_fetched': sent['fetched']}
+
+
 def schedule_view(data=None):
     import s8_schedule as ss
     data = data or SCHEDULE_CACHE
@@ -633,6 +838,7 @@ class API(BaseHTTPRequestHandler):
                                        'commands_enabled':ENABLE_COMMANDS,
                                        'asleep':robot_asleep(),
                                        'unverified_enabled':ENABLE_UNVERIFIED,
+                                       'rooms_local_enabled':ENABLE_ROOMS_LOCAL,
                                        'last_command':LAST_COMMAND or None})
             if path == '/api/stories': return self.reply(200,list_stories())
             if path == '/api/zones': return self.reply(200,list_zones())
@@ -670,10 +876,23 @@ class API(BaseHTTPRequestHandler):
             if path == '/api/history':
                 limit=parse_qs(urlsplit(self.path).query).get('limit',['50'])[0]
                 return self.reply(200,STATE.history(limit))
+            if path == '/api/rooms/settings': return self.reply(200,rooms_view())
+            if path == '/api/proxy/area_setting':
+                # Called by the proxy (AreaSetting.py) when the robot fetches getAreaSetting.
+                # 200 + the cloud envelope = answer the robot with this; 204 = forward to 360.
+                cid=parse_qs(urlsplit(self.path).query).get('cleanId',[''])[0]
+                env=proxy_area_setting(cid)
+                if env is None:
+                    self.send_response(204); self.send_header('Cache-Control','no-store'); self.end_headers()
+                    return
+                return self.reply(200,env)
             if path == '/api/rooms':
                 m = STATE.get_story(STATE.active_story()) or STATE.get_map()
                 if not m: return self.reply(404,{'error':'no map yet'})
-                return self.reply(200,[{'id':r['id'],'name':r['name']} for r in map_metadata(m)['rooms']])
+                try:  # names as the robot will get them (an HA rename shows before the next map push)
+                    return self.reply(200,[{'id':r['id'],'name':r['name']} for r in rooms_view()['rooms']])
+                except (KeyError,ValueError,TypeError):
+                    return self.reply(200,[{'id':r['id'],'name':r['name']} for r in map_metadata(m)['rooms']])
             if path.startswith('/api/maps/') and path.endswith('/revisions'):
                 part=path[len('/api/maps/'):-len('/revisions')].strip('/')
                 if not part.isdigit(): return self.reply(404,{'error':'not found'})
@@ -735,6 +954,28 @@ class API(BaseHTTPRequestHandler):
             except PermissionError as e: return self.reply(403,{'error':str(e)})
             except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
             except (TimeoutError,OSError) as e: return self.reply(503,{'error':str(e)})
+        if path.startswith('/api/rooms/'):  # robot round-trips: no LOCK
+            if not self.auth(): return self.reply(401,{'error':'unauthorized'})
+            parts = path.split('/')[3:]  # clean | <id> | restore[/<snapshot>]
+            try:
+                n=min(int(self.headers.get('Content-Length',0) or 0),4096)
+                body=json.loads(self.rfile.read(n) or b'{}') if n else {}
+                if not isinstance(body,dict): raise ValueError('body must be an object')
+                wake=bool(body.pop('auto_wake',False))
+                if parts == ['clean']:
+                    return self.reply(202,clean_rooms(body.get('rooms'),auto_wake=wake,force=bool(body.get('force'))))
+                if parts == ['restore'] or (len(parts) == 2 and parts[0] == 'restore' and parts[1].isdigit()):
+                    return self.reply(200,restore_rooms(int(parts[1]) if len(parts) == 2 else None,auto_wake=wake))
+                if len(parts) == 1 and parts[0].isdigit():
+                    unknown=set(body)-{'name','suction','water','passes'}
+                    if unknown: raise ValueError(f'unknown field(s): {sorted(unknown)}')
+                    return self.reply(200,change_room(int(parts[0]),auto_wake=wake,**body))
+                return self.reply(404,{'error':'not found'})
+            except UnsafeStart as e: return self.reply(409,{'error':str(e),'unsafe_start':True})
+            except RobotAsleep as e: return self.reply(409,{'error':str(e),'asleep':True})
+            except PermissionError as e: return self.reply(403,{'error':str(e)})
+            except (ValueError,json.JSONDecodeError) as e: return self.reply(400,{'error':str(e)})
+            except (TimeoutError,OSError) as e: return self.reply(503,{'error':str(e)})
         if path.startswith('/api/schedule/'):  # blocks on robot round-trips: no LOCK
             if not self.auth(): return self.reply(401,{'error':'unauthorized'})
             parts = path.split('/')[3:]  # add | <index>/update | <index>/delete | dnd
@@ -788,6 +1029,13 @@ class API(BaseHTTPRequestHandler):
             try: return self.reply(202,restore_story(cid))
             except ValueError as e: return self.reply(409,{'error':str(e)})
             except OSError as e: return self.reply(503,{'error':f'proxy unavailable: {e}'})
+        if path == '/api/proxy/area_setting':
+            # The proxy reports 360's getAreaSetting answer (app edits) so our copy stays in sync.
+            try:
+                cid=parse_qs(urlsplit(self.path).query).get('cleanId',[''])[0]
+                n=min(int(self.headers.get('Content-Length',0) or 0),1<<20)
+                return self.reply(200,record_cloud_area_setting(cid,self.rfile.read(n)))
+            except (ValueError,TypeError,KeyError) as e: return self.reply(400,{'error':str(e)})
         if path.startswith('/api/materials/') and path.endswith('/reset'):
             name=path.split('/')[3]
             try: STATE.reset_material(name)

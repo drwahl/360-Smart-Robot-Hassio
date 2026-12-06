@@ -152,3 +152,49 @@ clean_area:
       required: true
       example: [[-5482, -240, -3482, 1759]]
       selector: {object: {}}
+rename_room:
+  name: Rename room
+  description: >-
+    Rename a room on the active map without the 360 app. The bridge keeps the setting and serves
+    it to the robot (needs S8_ROOMS_LOCAL=true on the bridge and the AreaSetting proxy addon).
+    The previous settings are saved for undo.
+  fields:
+    room:
+      name: Room
+      description: Room id or current name.
+      required: true
+      example: 3
+      selector: {text: {}}
+    name:
+      name: New name
+      required: true
+      example: Office
+      selector: {text: {}}
+set_room:
+  name: Set room cleaning settings
+  description: >-
+    Per-room suction, mop water and number of passes on the active map, served to the robot by the
+    bridge (same requirements as Rename room). The previous settings are saved for undo.
+  fields:
+    room:
+      name: Room
+      description: Room id or current name.
+      required: true
+      example: 3
+      selector: {text: {}}
+    suction:
+      name: Suction
+      selector: {select: {options: [quiet, auto, strong, max]}}
+    water:
+      name: Mop water (0-3)
+      selector: {number: {min: 0, max: 3}}
+    passes:
+      name: Passes
+      selector: {number: {min: 1, max: 2}}
+undo_room_change:
+  name: Undo room change
+  description: Restore the room settings from before the last change made from Home Assistant (or a given snapshot).
+  fields:
+    snapshot:
+      name: Snapshot id
+      selector: {number: {min: 1, max: 100000}}

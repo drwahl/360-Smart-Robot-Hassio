@@ -295,8 +295,18 @@ SCHEDULE_CACHE: dict = {}
 def read_schedule():
     data = robot_request('21002', {})
     if not isinstance(data.get('value'), list): raise ValueError('unexpected schedule reply')
+    data = dict(data, ids=schedule_ids(data['value']))
     SCHEDULE_CACHE.clear(); SCHEDULE_CACHE.update(data, read_at=time.time())
     return data
+
+
+def schedule_ids(value):
+    """Stable per-schedule ids (HA unique_id), re-matched against the last read (kept in the state DB)."""
+    import s8_schedule as ss
+    prev = STATE.get_state('schedule_ids').get('records')
+    ids, records = ss.assign_ids(prev, value)
+    if records != prev: STATE.set_state('schedule_ids', {'records': records})
+    return ids
 
 
 def change_schedule(op, index=None, body=None, auto_wake=False):
@@ -422,8 +432,10 @@ def schedule_view(data=None):
     import s8_schedule as ss
     data = data or SCHEDULE_CACHE
     if not data: return None
+    value = data.get('value') or []
+    ids = data.get('ids') or schedule_ids(value)
     return {'time_zone': data.get('timeZone'), 'read_at': data.get('read_at'),
-            'entries': [ss.describe(i, e) for i, e in enumerate(data.get('value') or [])]}
+            'entries': [dict(ss.describe(i, e), id=ids[i]) for i, e in enumerate(value)]}
 
 
 # Long-poll subscribers (Home Assistant) waiting for new alerts.

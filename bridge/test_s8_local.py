@@ -192,6 +192,15 @@ class LocalTests(unittest.TestCase):
         with self.assertRaises(ValueError): settings('volume',11)
         with self.assertRaises(ValueError): settings('led',1)
 
+    def test_find_and_reboot_builders(self):
+        f = movement('find')
+        self.assertEqual((f.infoType, f.data, f.verified_on_s8), ('21020', {'ctrlCode': 3010}, False))
+        r = movement('reboot')
+        self.assertEqual((r.infoType, r.data, r.verified_on_s8), ('21024', {'cmd': 'reboot', 'value': 0}, False))
+        self.assertEqual(movement('reboot', delay_ms=60000).data['value'], 60000)
+        for bad in (-1, 60001, 1.5, '100', True):
+            with self.assertRaises(ValueError, msg=bad): movement('reboot', delay_ms=bad)
+
 def load_tests(loader, tests, pattern):
     """Map-lifecycle tests live in test_s8_maps; include them in the standard test command."""
     import test_s8_maps

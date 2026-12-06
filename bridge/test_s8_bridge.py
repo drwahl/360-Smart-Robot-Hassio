@@ -131,6 +131,27 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
         self.assertEqual(json.loads(raw), {'infoType': '21005', 'data': {'mode': 'areaClean', 'areaId': [2, 5]}})
         b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
 
+    def test_find_and_reboot_gated_as_unverified(self):
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW, 'pos': [100, 100]})
+        b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = True, False
+        try:
+            for a in ('find', 'reboot'):
+                with self.assertRaisesRegex(PermissionError, 'not been verified'): b.send_command('action', a, {})
+            b.ENABLE_UNVERIFIED = True
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'find', {}))
+            self.assertEqual(json.loads(raw), {'infoType': '21020', 'data': {'ctrlCode': 3010}})
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'reboot', {'delay_ms': 5000}))
+            self.assertEqual(json.loads(raw), {'infoType': '21024', 'data': {'cmd': 'reboot', 'value': 5000}})
+            with self.assertRaisesRegex(ValueError, '0-60000'): b.send_command('action', 'reboot', {'delay_ms': 99999})
+            # asleep: neither wakes the robot, so both fail fast without auto-wake
+            b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+            for a in ('find', 'reboot'):
+                with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.send_command('action', a, {})
+        finally:
+            b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
     def test_asleep_fails_fast(self):
         import time as _t
         b.STATE.current['link'] = {'robot_connected': True}

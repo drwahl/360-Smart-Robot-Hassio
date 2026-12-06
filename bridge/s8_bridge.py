@@ -184,7 +184,8 @@ def send_command(kind, name, body):
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     if kind == 'action':
         if name not in sc.ACTIONS: raise ValueError('unknown action')
-        cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'))
+        cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'),
+                          delay_ms=body.get('delay_ms'))
     elif kind == 'setting':
         if name not in sc.SETTINGS: raise ValueError('unknown setting')
         if 'value' not in body: raise ValueError('missing value')

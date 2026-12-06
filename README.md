@@ -26,8 +26,8 @@ Verified on a real S8 unless marked *unverified*.
 - **Event log**: mode and map changes, notices, alerts and commands with their source (HA, 360 cloud, robot), kept for 30 days (`/api/events`, `sensor.*_last_event`).
 - **Consumables**: filter, main brush, side brush and sensor remaining %, with reset buttons. Resets only change the bridge's baseline, not the robot's counter.
 - **History**: last-clean sensor, recorded from status transitions while the bridge runs. Older cloud history is not imported.
-- **Settings**: carpet boost switch; auto-wake switch (wake a dormant robot before settings or schedule writes).
-- *Unverified* (hidden unless `S8_ENABLE_UNVERIFIED=true`): room cleaning (`vacuum.clean_area` segments), spot and edge clean, suction level, LED, gentle edges, carpet deep clean and recognition, kitchen last, hallways twice, voice volume.
+- **Settings**: carpet boost switch; auto-wake switch (wake a dormant robot before settings, schedule, room or zone writes and zone clean).
+- *Unverified* (hidden unless `S8_ENABLE_UNVERIFIED=true`): room cleaning (`vacuum.clean_area` segments), spot and edge clean, find robot (sound), restart robot, suction level, LED, gentle edges, carpet deep clean and recognition, kitchen last, hallways twice, voice volume.
 
 ## Setup
 
@@ -80,6 +80,8 @@ The map card's JavaScript is registered automatically; no resource entry is need
 | `S8_PATH_POLL` | `4` | Seconds between cleaning-path polls while the robot is cleaning. |
 | `S8_AUTO_RESTORE_PINNED` | `false` | Restore the pinned home map automatically (once docked) after the robot replaces or loses its map. |
 | `S8_ROOMS_LOCAL` | `false` | Serve room names / per-room settings to the robot from the bridge (experimental, needs `S8_ENABLE_UNVERIFIED`). |
+| `S8_WAKE_METHOD` | `start_pause` | How auto-wake wakes a dormant robot: `start_pause` (start, pause as soon as the start is acked) or `dock_stop` (return-to-dock, stop on its ack; *unverified*). |
+| `S8_SCHEDULE_WRITE_DORMANT` | `false` | Try schedule writes on a dormant robot without waking it; fall back to auto-wake (or the asleep error) if it doesn't take (*unverified*). |
 
 ## Example dashboard
 
@@ -141,7 +143,7 @@ action:
 
 - **Never start the robot where it can't localise** (off its saved map, in an unmapped room, carried somewhere else). The S8 then builds a new map and drops the saved one, along with rooms, zones and schedules that depend on it.
 - The bridge **refuses by default**: start, zone clean and auto-wake only run when the robot is docked or its last position is inside a room of its saved map. The bridge API accepts `force: true` (e.g. `vacuum.send_command` with `command: start`, `params: {force: true}`) to override; use it only when you know the robot is somewhere it can localise. Return to dock is always allowed.
-- Auto-wake (off by default) wakes a dormant robot with start then pause, so it may move briefly.
+- Auto-wake (off by default) wakes a dormant robot with start then pause (or dock then stop, `S8_WAKE_METHOD=dock_stop`), sent as soon as the robot acks the first command, so it may move briefly.
 - Every zone write is snapshotted first; `s8_local.undo_zone_change` restores the previous list.
 - Commands are off unless `S8_ENABLE_COMMANDS=true`; unverified ones also need `S8_ENABLE_UNVERIFIED=true`.
 
@@ -150,6 +152,8 @@ action:
 All endpoints need `Authorization: Bearer <token>` when bound beyond loopback. Reads: `/api/status`, `/api/maps`, `/api/maps/current.json|png`, `/api/maps/{id}/revisions`, `/api/revisions/{id}.json`, `/api/stories`, `/api/stories/{id}.png`, `/api/rooms`, `/api/zones`, `/api/schedule`, `/api/history`, `/api/materials`, `/api/alerts`, `/api/alerts/wait` (long-poll), `/api/events`, `/api/card`. Writes (POST): `/api/command/{action}`, `/api/setting/{name}`, `/api/schedule/{add|dnd|<index>/update|<index>/delete}`, `/api/zones/...`, `/api/clean_areas`, `/api/stories/{id}/name|restore`, `/api/materials/{name}/reset`.
 
 ## Development
+
+At-robot checklist for everything not yet verified on the S8: [docs/LIVE_TEST_PLAN.md](docs/LIVE_TEST_PLAN.md). Run all tests with `./run_tests.sh`.
 
 ```sh
 cd bridge && python3 -m unittest test_s8_zones test_s8_schedule test_s8_local test_s8_bridge

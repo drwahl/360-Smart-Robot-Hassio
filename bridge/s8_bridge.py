@@ -139,34 +139,67 @@ def _inside(p, poly):
     return inside
 
 
+def _wait_ack_or_awake(info_type, sent_at, deadline):
+    """Block until the robot acks `info_type` (sent at `sent_at`) or reports it is awake.
+    Returns True if it acked. Status pushes don't notify REPLY_COND, so poll in short steps."""
+    acked = lambda: REPLIES.get(info_type, (0,))[0] >= sent_at
+    with REPLY_COND:
+        while not acked() and robot_asleep() and time.time() < deadline:
+            REPLY_COND.wait(timeout=min(0.2, max(deadline - time.time(), 0)))
+        return acked()
+
+
+# How auto-wake wakes the robot. start_pause: 21005 start, pause on its ack (live-tested with a
+# fixed wait: ~30 s, robot may move briefly). dock_stop: 21012 dock, stop on its ack (untested;
+# should only turn towards the dock). Both refuse off the saved map.
+WAKE_METHODS = {
+    'start_pause': (('21005', {'mode': 'totalClean'}), ('21017', {'cmd': 'pause'})),
+    'dock_stop': (('21012', {'cmd': 'start'}), ('21012', {'cmd': 'stop'})),
+}
+WAKE_METHOD = os.environ.get('S8_WAKE_METHOD', 'start_pause').strip().lower() or 'start_pause'
+if WAKE_METHOD not in WAKE_METHODS:
+    raise SystemExit(f'S8_WAKE_METHOD must be one of {sorted(WAKE_METHODS)}')
+RESTING_MODES = ('pause', 'idle', 'charge', 'fullcharge')
+WAKE_SETTLE = 15  # s to wait for a resting mode after waking
+
+
 def wake_robot():
-    """Wake a dormant robot: start (wakes it, ~19 s) then immediately pause. The robot may
-    move briefly. Returns seconds taken; raises RobotAsleep if it does not wake in time."""
+    """Wake a dormant robot with S8_WAKE_METHOD: send the waking command, and the moment the robot
+    acks it (or reports itself awake, whichever comes first) send the stopping command, so it
+    barely moves. Returns seconds taken; raises RobotAsleep if it does not wake in time."""
     if not robot_asleep(): return 0.0
     problem = wake_safety_problem()
     if problem:
         STATE.log_event('command', f'auto-wake refused: {problem}', source='ha')
         raise RobotAsleep(f'auto-wake refused: {problem}. Starting it here could make it replace its '
                           'saved map with a new one. Wake it with a button press instead.')
+    (wake_info, wake_data), (stop_info, stop_data) = WAKE_METHODS[WAKE_METHOD]
     with WAKE_LOCK:
         if not robot_asleep(): return 0.0  # another request woke it while we waited
         t0 = time.time()
-        log.warning('auto-wake: robot dormant, sending start then pause')
-        STATE.log_event('command', 'auto-wake (start, then pause)', source='ha')
-        _raw_send('21005', {'mode': 'totalClean'})
+        log.warning('auto-wake (%s): robot dormant, sending %s', WAKE_METHOD, wake_info)
+        STATE.log_event('command', f'auto-wake ({WAKE_METHOD})', source='ha')
         deadline = t0 + WAKE_TIMEOUT
+        _raw_send(wake_info, wake_data)
+        acked = _wait_ack_or_awake(wake_info, t0, deadline)
+        if acked or not robot_asleep():
+            _raw_send(stop_info, stop_data)  # stop right away; pause/stop are answered while dormant
         while time.time() < deadline and robot_asleep():
             time.sleep(0.5)
         if robot_asleep():
+            _raw_send(stop_info, stop_data)  # in case it wakes later and acts on the queued command
             raise RobotAsleep('auto-wake failed: robot did not wake within '
                               f'{WAKE_TIMEOUT}s; press a button on it')
-        _raw_send('21017', {'cmd': 'pause'})
-        # Let the pause land and the status settle before the real command.
-        settle = time.time() + 15
-        while time.time() < settle and STATE.get_state('status').get('mode') not in ('pause', 'idle'):
-            time.sleep(0.5)
+        # Let the status settle before the real command. If the stop landed before the robot
+        # finished waking and the queued start/dock then ran anyway, send the stop once more.
+        t1 = time.time(); retried = False
+        while time.time() < t1 + WAKE_SETTLE and STATE.get_state('status').get('mode') not in RESTING_MODES:
+            if not retried and time.time() > t1 + WAKE_SETTLE / 3:
+                _raw_send(stop_info, stop_data); retried = True
+            time.sleep(0.1)
         took = time.time() - t0
-        log.warning('auto-wake: robot awake after %.1fs (mode %s)', took, STATE.get_state('status').get('mode'))
+        log.warning('auto-wake: robot awake after %.1fs (ack %s, mode %s)', took, acked,
+                    STATE.get_state('status').get('mode'))
         return took
 
 
@@ -184,7 +217,8 @@ def send_command(kind, name, body):
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     if kind == 'action':
         if name not in sc.ACTIONS: raise ValueError('unknown action')
-        cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'))
+        cmd = sc.movement(name, room_ids=body.get('rooms'), count=body.get('count'),
+                          delay_ms=body.get('delay_ms'))
     elif kind == 'setting':
         if name not in sc.SETTINGS: raise ValueError('unknown setting')
         if 'value' not in body: raise ValueError('missing value')
@@ -356,9 +390,35 @@ def schedule_ids(value):
     return ids
 
 
+def _schedule_write(current, value, auto_wake):
+    """Send the 21001 write. With S8_SCHEDULE_WRITE_DORMANT and a dormant robot, first try it
+    without waking (reads work while dormant; writes are untested): accept it if the robot acks
+    and a re-read shows the new list; otherwise fall back to the normal gate (auto-wake or fail)."""
+    import s8_schedule as ss
+    payload = ss.write_payload(current, value)
+    if SCHEDULE_WRITE_DORMANT and robot_asleep():
+        try:
+            robot_request('21001', payload, timeout=SCHEDULE_DORMANT_TIMEOUT, wakes=True)  # no gate
+            after = read_schedule()
+            # took effect: exactly as sent, or (if the robot normalises entries) changed with the
+            # expected entry count
+            if after['value'] == value or (after['value'] != current.get('value')
+                                           and len(after['value']) == len(value)):
+                STATE.log_event('command', 'schedule written while dormant', source='ha')
+                return after
+            why = 'robot acked but the schedule did not change'
+        except (TimeoutError, ValueError, RobotAsleep) as e:
+            why = str(e)
+        log.warning('schedule write while dormant failed (%s); falling back to auto-wake', why)
+        STATE.log_event('command', f'dormant schedule write failed: {why}', source='ha')
+    robot_request('21001', payload, auto_wake=auto_wake)
+    return read_schedule()
+
+
 def change_schedule(op, index=None, body=None, auto_wake=False):
     """Read-modify-write the robot's full schedule list, then read it back to confirm.
-    Reads work while dormant; the 21001 write is untested while dormant, so it is gated."""
+    Reads work while dormant; the 21001 write is untested while dormant, so it is gated
+    (see S8_SCHEDULE_WRITE_DORMANT)."""
     import s8_schedule as ss
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     with SCHEDULE_WRITE_LOCK:
@@ -366,8 +426,7 @@ def change_schedule(op, index=None, body=None, auto_wake=False):
         value = ss.apply(current, op, index, body)
         log.warning('schedule %s index=%s body=%s', op, index, body)
         STATE.log_event('command', f'schedule {op}' + (f' #{index}' if index is not None else ''), source='ha', detail=body)
-        robot_request('21001', ss.write_payload(current, value), auto_wake=auto_wake)
-        after = read_schedule()
+        after = _schedule_write(current, value, auto_wake)
         if len(after['value']) != len(value):
             raise ValueError('robot schedule did not change as expected; re-read shows '
                              f"{len(after['value'])} entries")
@@ -375,6 +434,10 @@ def change_schedule(op, index=None, body=None, auto_wake=False):
 
 
 SCHEDULE_WRITE_LOCK = threading.Lock()
+# Opt-in: try schedule writes (21001) on a dormant robot without waking it first, falling back to
+# auto-wake (or the asleep error) if it doesn't take. Off until live-tested.
+SCHEDULE_WRITE_DORMANT = os.environ.get('S8_SCHEDULE_WRITE_DORMANT', '').lower() == 'true'
+SCHEDULE_DORMANT_TIMEOUT = 15
 
 
 # ---- no-go zones / mop-only zones / virtual walls ------------------------------
@@ -416,7 +479,9 @@ def list_zones():
 
 def clean_areas(rects, auto_wake=False, force=False):
     """Zone clean: clean only inside the given boxes (app's 21023 extraAreas + reAppointClean).
-    Like start, this wakes a dormant robot on its own (it is a 21005)."""
+    Like start, this wakes a dormant robot on its own (it ends with a 21005), so without auto_wake
+    it is sent as is. With auto_wake the robot is woken first (start, pause) like other writes,
+    so the 21023 half can't be dropped by a dormant robot (untested on the S8 while dormant)."""
     import s8_zones as sz
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     if not force and STATE.get_state('status').get('mode') not in ('charge', 'fullcharge'):
@@ -430,7 +495,7 @@ def clean_areas(rects, auto_wake=False, force=False):
     cmd = sz.clean_areas_command(m['mapId'], rects, first_id=first_id)
     log.warning('zone clean: %d area(s) %s', len(rects), rects)
     STATE.log_event('command', f'zone clean ({len(rects)} area(s))', source='ha', detail={'rects': rects})
-    reply = robot_request('30000', cmd, auto_wake=auto_wake, wakes=True)
+    reply = robot_request('30000', cmd, auto_wake=auto_wake, wakes=not auto_wake)
     if not sz.clean_ok(reply):
         raise ValueError(f'robot rejected the zone clean: {json.dumps(reply)[:200]}')
     LAST_COMMAND.clear()
@@ -452,6 +517,7 @@ def change_zones(op, zone_id=None, kind=None, points=None, rect=None, auto_wake=
     """Snapshot current zones, write the new full list (app composite 30000), confirm ok."""
     import s8_zones as sz
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
+    ensure_awake('30000', auto_wake)  # before the snapshot: a dormant robot ignores zone writes
     with ZONE_LOCK:
         m = current_zone_map()
         before = sz.from_map(m.get('area'))

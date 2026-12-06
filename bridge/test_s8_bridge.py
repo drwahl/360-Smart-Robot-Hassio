@@ -131,6 +131,27 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
         self.assertEqual(json.loads(raw), {'infoType': '21005', 'data': {'mode': 'areaClean', 'areaId': [2, 5]}})
         b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
 
+    def test_find_and_reboot_gated_as_unverified(self):
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW, 'pos': [100, 100]})
+        b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = True, False
+        try:
+            for a in ('find', 'reboot'):
+                with self.assertRaisesRegex(PermissionError, 'not been verified'): b.send_command('action', a, {})
+            b.ENABLE_UNVERIFIED = True
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'find', {}))
+            self.assertEqual(json.loads(raw), {'infoType': '21020', 'data': {'ctrlCode': 3010}})
+            _, raw = self._with_fake_proxy(lambda: b.send_command('action', 'reboot', {'delay_ms': 5000}))
+            self.assertEqual(json.loads(raw), {'infoType': '21024', 'data': {'cmd': 'reboot', 'value': 5000}})
+            with self.assertRaisesRegex(ValueError, '0-60000'): b.send_command('action', 'reboot', {'delay_ms': 99999})
+            # asleep: neither wakes the robot, so both fail fast without auto-wake
+            b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+            for a in ('find', 'reboot'):
+                with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.send_command('action', a, {})
+        finally:
+            b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED = False, False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
     def test_asleep_fails_fast(self):
         import time as _t
         b.STATE.current['link'] = {'robot_connected': True}
@@ -185,9 +206,135 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
                 b.send_command('setting', 'auto_boost', {'value': False, 'auto_wake': True})
         finally:
             b._raw_send = orig; b.WAKE_TIMEOUT = old_timeout
-        self.assertEqual(sent, ['21005'])
+        self.assertEqual(sent, ['21005', '21017'])  # stop sent anyway in case it wakes later
         b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
         b.ENABLE_COMMANDS = False
+
+    def _fake_robot(self, ack_after=0.05, wake_after=0.4, honour_early_stop=True):
+        """A dormant robot on the proxy stream: acks the wake command after `ack_after` s, reports
+        itself awake after `wake_after` s, then cleans/docks unless a stop/pause arrived.
+        honour_early_stop=False: a stop that arrives before it is awake is lost (worst case)."""
+        import time as _t
+        log, robot, timers = [], {'awake': False, 'stopped': False, 't0': _t.time()}, []
+        acts = {'21005': 'sweep', '21012': 'goCharge'}
+        wakers = {('21005', 'totalClean'), ('21012', 'start')}
+
+        def later(s, fn):
+            t = threading.Timer(s, fn); timers.append(t); t.start()
+
+        def wake(info):
+            robot['awake'] = True
+            mode = ('pause' if info == '21005' else 'idle') if robot['stopped'] else acts[info]
+            b.STATE.update_status({'mode': mode, 'cleanId': NEW, 'pos': [100, 100]})
+
+        def send(info, data):
+            log.append((round(_t.time() - robot['t0'], 2), info, data, b.STATE.get_state('status').get('mode')))
+            if (info, data.get('mode') or data.get('cmd')) in wakers:
+                later(ack_after, lambda: b._resolve_reply({'data': {'cmd_response': {
+                    'infoType': info, 'result': {'message': 'ok'}}}}))
+                later(wake_after, lambda: wake(info))
+            elif data in ({'cmd': 'pause'}, {'cmd': 'stop'}):
+                if robot['awake'] or honour_early_stop:
+                    robot['stopped'] = True
+                if robot['awake'] and robot['stopped']:
+                    b.STATE.update_status({'mode': 'pause' if info == '21017' else 'idle', 'cleanId': NEW,
+                                           'pos': [100, 100]})
+        return log, send, timers
+
+    def _run_wake(self, method, **robot):
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+        log, send, timers = self._fake_robot(**robot)
+        orig, old_method, old_settle = b._raw_send, b.WAKE_METHOD, b.WAKE_SETTLE
+        b._raw_send, b.WAKE_METHOD, b.WAKE_SETTLE = send, method, 3
+        try:
+            took = b.wake_robot()
+        finally:
+            b._raw_send, b.WAKE_METHOD, b.WAKE_SETTLE = orig, old_method, old_settle
+            for t in timers: t.cancel()
+        return took, log
+
+    def test_wake_stops_on_ack_start_pause(self):
+        took, log = self._run_wake('start_pause')
+        self.assertEqual([(i, d) for _, i, d, _ in log], [('21005', {'mode': 'totalClean'}), ('21017', {'cmd': 'pause'})])
+        self.assertLess(log[1][0], 0.35)            # pause went on the ack, before the robot woke (0.4 s)
+        self.assertEqual(log[1][3], 'dormant')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'pause')  # it never started cleaning
+        self.assertLess(took, 2)
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_wake_stops_on_ack_dock_stop(self):
+        took, log = self._run_wake('dock_stop')
+        self.assertEqual([(i, d) for _, i, d, _ in log], [('21012', {'cmd': 'start'}), ('21012', {'cmd': 'stop'})])
+        self.assertEqual(log[1][3], 'dormant')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'idle')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_wake_without_ack_stops_when_awake_and_retries_lost_stop(self):
+        # no ack before waking (ack slower than wake), and the robot drops the early stop
+        took, log = self._run_wake('start_pause', ack_after=2.0, wake_after=0.2, honour_early_stop=False)
+        infos = [i for _, i, _, _ in log]
+        self.assertEqual(infos[0], '21005')
+        self.assertEqual(infos[1], '21017')        # sent as soon as the robot reported itself awake
+        self.assertEqual(log[1][3], 'sweep')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'pause')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+        # robot acks first but ignores the early pause, then starts cleaning: pause is re-sent
+        took, log = self._run_wake('start_pause', ack_after=0.05, wake_after=0.3, honour_early_stop=False)
+        self.assertEqual([i for _, i, _, _ in log], ['21005', '21017', '21017'])
+        self.assertEqual(log[2][3], 'sweep')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'pause')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_wake_method_env_validated(self):
+        self.assertEqual(set(b.WAKE_METHODS), {'start_pause', 'dock_stop'})
+        self.assertEqual(b.WAKE_METHOD, 'start_pause')  # default
+
+    def test_zone_writes_gated_while_asleep(self):
+        """Zone writes (30000) fail fast while dormant unless auto_wake; with it, the robot is woken
+        first. Zone clean (ends in a start) goes straight through unless auto_wake asks to wake first."""
+        import time as _t
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+        b.ENABLE_COMMANDS = True
+        calls = []
+        orig_wake, orig_conn = b.wake_robot, socket.create_connection
+
+        def fake_wake():
+            calls.append('wake'); b.STATE.update_status({'mode': 'pause', 'cleanId': NEW, 'pos': [100, 100]})
+            return 1.0
+
+        class Sock:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def sendall(self, raw):
+                info = json.loads(raw)['infoType']; calls.append(info)
+                res = {'cmds': [{'message': 'ok', 'infoType': 21003}, {'message': 'ok', 'infoType': 21023},
+                                {'message': 'ok', 'infoType': 21005}]}
+                threading.Timer(0.05, lambda: b._resolve_reply({'data': {'cmd_response': {
+                    'infoType': info, 'result': {'message': 'ok', 'data': res}}}})).start()
+        b.wake_robot = fake_wake
+        socket.create_connection = lambda *a, **k: Sock()
+        try:
+            t0 = _t.monotonic()
+            with self.assertRaisesRegex(b.RobotAsleep, 'asleep'):
+                b.change_zones('add', kind='no_go', rect=[0, 0, 500, 500])
+            self.assertLess(_t.monotonic() - t0, 1)
+            self.assertEqual(calls, [])
+            self.assertEqual(b.list_zones()['snapshots'], [])  # refused before snapshotting
+            b.change_zones('add', kind='no_go', rect=[0, 0, 500, 500], auto_wake=True)
+            self.assertEqual(calls, ['wake', '30000'])
+            # zone clean while asleep: no auto_wake -> sent directly (its start wakes the robot)
+            calls.clear(); b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+            b.clean_areas([[0, 0, 500, 500]])
+            self.assertEqual(calls, ['30000'])
+            calls.clear()
+            b.clean_areas([[0, 0, 500, 500]], auto_wake=True)
+            self.assertEqual(calls, ['wake', '30000'])
+        finally:
+            b.wake_robot, socket.create_connection = orig_wake, orig_conn
+            b.ENABLE_COMMANDS = False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
 
     def test_zone_write_snapshot_and_restore(self):
         import base64, s8_zones as sz
@@ -369,6 +516,56 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
             self.assertEqual([e['id'] for e in b.schedule_view()['entries']], [before[1], 'dnd'])
         finally:
             b.robot_request = orig; b.ENABLE_COMMANDS = False
+
+    def test_schedule_write_dormant_flag(self):
+        """S8_SCHEDULE_WRITE_DORMANT: try 21001 without waking; fall back to the gated write."""
+        rep = lambda t: {'startTime': t, 'endTime': 82800, 'active': True, 'unlock': True, 'period': [0, 1, 2, 3, 4, 5, 6]}
+        robot = {'timeZone': -7.0, 'value': [rep(32400)]}
+        ADD10 = {'time': '10:00', 'days': ['mon']}; ADD11 = {'time': '11:00', 'days': ['tue']}
+        calls = []
+        behaviour = {'dormant_write': 'ok'}  # ok | timeout | ignored
+        orig = b.robot_request
+
+        def fake(info, data, timeout=45, auto_wake=False, wakes=False):
+            calls.append((info, 'nogate' if wakes else ('wake' if auto_wake else 'gate')))
+            if info == '21002': return json.loads(json.dumps(robot))
+            if info == '21001':
+                if wakes:  # the dormant attempt
+                    if behaviour['dormant_write'] == 'timeout': raise TimeoutError('no answer')
+                    if behaviour['dormant_write'] == 'ignored': return {}
+                elif b.robot_asleep() and not auto_wake:
+                    raise b.RobotAsleep(b.ASLEEP_MESSAGE)
+                robot['value'] = data['value']; return {}
+        b.robot_request = fake; b.ENABLE_COMMANDS = True
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+        old = b.SCHEDULE_WRITE_DORMANT
+        try:
+            # flag off (default): straight to the gated write -> fails fast without auto-wake
+            b.SCHEDULE_WRITE_DORMANT = False
+            self.assertFalse(old)
+            with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.change_schedule('add', body=ADD10)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'gate')])
+            # flag on, robot accepts while dormant: no wake
+            b.SCHEDULE_WRITE_DORMANT = True; calls.clear()
+            v = b.change_schedule('add', body=ADD10)
+            self.assertEqual(len(v['entries']), 2)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'nogate')])
+            # flag on, robot times out: falls back to the auto-wake write
+            behaviour['dormant_write'] = 'timeout'; calls.clear()
+            v = b.change_schedule('add', body=ADD11, auto_wake=True)
+            self.assertEqual(len(v['entries']), 3)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'nogate'), ('21001', 'wake')])
+            # flag on, robot acks but ignores it, no auto-wake: falls back and fails fast
+            behaviour['dormant_write'] = 'ignored'; calls.clear()
+            with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.change_schedule('delete', 0)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'nogate'), ('21001', 'gate')])
+            # awake robot: the flag changes nothing
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]}); calls.clear()
+            b.change_schedule('delete', 0)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'gate')])
+        finally:
+            b.robot_request = orig; b.ENABLE_COMMANDS = False; b.SCHEDULE_WRITE_DORMANT = old
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
 
     def test_path_poller_lifecycle_and_storage(self):
         """Poll while cleaning, persist the run (downsampled) when it ends, expose it to the card."""
@@ -562,6 +759,32 @@ class MapLifecycleBridgeTests(FakeProxyMixin, unittest.TestCase):
         try:
             with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
+
+    def test_rename_map_path(self):
+        """s8_local.rename_map: HA finds the map (id, name or select label) and POSTs
+        /api/stories/<id>/name; the new name shows in /api/stories and is matched afterwards."""
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'custom_components' / 's8_local'))
+        import story_list
+        name_of = lambda: next(s['name'] for s in self.http('GET', '/api/stories?all=1')[1] if s['story_id'] == NEW)
+        write_story(OLD)
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
+        stories = self.http('GET', '/api/stories?all=1')[1]
+        target = story_list.find_map(stories, None)  # no map given = the map in use
+        self.assertEqual([s['story_id'] for s in target], [NEW])
+        code, r = self.http('POST', f'/api/stories/{NEW}/name', {'name': '  Upstairs  '})
+        self.assertEqual((code, r), (200, {'story_id': NEW, 'name': 'Upstairs'}))
+        self.assertEqual(name_of(), 'Upstairs')
+        stories = self.http('GET', '/api/stories?all=1')[1]
+        self.assertEqual([s['story_id'] for s in story_list.find_map(stories, 'Upstairs')], [NEW])
+        # rename again (a second service call, matched by the new name)
+        self.assertEqual(self.http('POST', f'/api/stories/{NEW}/name', {'name': 'Main floor'})[0], 200)
+        self.assertEqual(name_of(), 'Main floor')
+        # invalid: empty, too long, missing, unknown map -> 400, nothing changed
+        for body in ({'name': '   '}, {'name': 'x' * 65}, {}):
+            self.assertEqual(self.http('POST', f'/api/stories/{NEW}/name', body)[0], 400, body)
+        self.assertEqual(self.http('POST', '/api/stories/SN1-404/name', {'name': 'Nope'})[0], 400)
+        self.assertEqual(name_of(), 'Main floor')
 
     def test_pin_hide_endpoints_and_filtered_list(self):
         import time as _t

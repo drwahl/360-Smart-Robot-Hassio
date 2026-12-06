@@ -1,0 +1,68 @@
+name: 360 S8 Local
+version: "0.3.0"
+slug: s8_local
+description: Patched cn360-proxy + S8 bridge for local control of the 360 S8 robot vacuum
+url: https://github.com/drwahl/360-Smart-Robot-Hassio/tree/main/addon/s8_local
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+init: false
+# The robot's traffic is policy-routed to the HA host; the proxy listens on the host.
+host_network: true
+# NET_ADMIN only for the optional iptables redirect (manage_iptables).
+privileged:
+  - NET_ADMIN
+# Ports used on the host network (informational; host_network exposes them directly):
+#   8080/tcp  mitmproxy transparent listener (robot 80/443 redirected here)
+#   80/tcp    robot push socket (robot_port)
+#   4468/tcp  proxy local-control port (bound to 127.0.0.1)
+#   8787/tcp  bridge HTTP API (bridge_port)
+#   8081/tcp  mitmweb UI (bound to 127.0.0.1)
+ports:
+  8080/tcp: 8080
+  8787/tcp: 8787
+ports_description:
+  8080/tcp: mitmproxy transparent listener (robot HTTP/HTTPS)
+  8787/tcp: S8 bridge API (Home Assistant integration)
+options:
+  local_proxy_ip: ""
+  robot_port: 80
+  proxy_port: 8080
+  block_update: true
+  bridge_bind: 127.0.0.1
+  bridge_port: 8787
+  bridge_token: ""
+  enable_commands: false
+  enable_unverified: false
+  enable_map_restore: false
+  auto_restore_pinned: false
+  rooms_local: false
+  area_setting_mode: local
+  status_poll: 120
+  path_poll: 4
+  manage_iptables: false
+  robot_ip: ""
+  interface: ""
+  log_level: info
+schema:
+  local_proxy_ip: str
+  robot_port: port
+  proxy_port: port
+  block_update: bool
+  bridge_bind: str
+  bridge_port: port
+  bridge_token: password?
+  enable_commands: bool
+  enable_unverified: bool
+  enable_map_restore: bool
+  auto_restore_pinned: bool
+  rooms_local: bool
+  area_setting_mode: list(local|merge|off)
+  status_poll: int(10,3600)
+  path_poll: float(1,60)
+  manage_iptables: bool
+  robot_ip: str?
+  interface: str?
+  log_level: list(debug|info|warning|error)

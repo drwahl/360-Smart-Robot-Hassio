@@ -17,7 +17,7 @@
       },
       "hassio_confirm": {
         "title": "360 S8 Local add-on",
-        "description": "Set up the 360 S8 robot vacuum provided by the {addon} add-on?"
+        "description": "Set up the 360 S8 robot vacuum provided by the {addon} add-on?\n\nAfterwards: Settings → Dashboards → Add dashboard → Community dashboards → 360 S8 robot vacuum gives a ready-made dashboard; automation blueprints are listed at https://github.com/drwahl/360-Smart-Robot-Hassio#blueprints"
       }
     },
     "error": {

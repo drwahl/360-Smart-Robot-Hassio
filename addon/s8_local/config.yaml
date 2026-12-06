@@ -1,5 +1,5 @@
 name: 360 S8 Local
-version: "0.4.0"
+version: "0.5.0"
 slug: s8_local
 # Stable channel (branch `stable`). Images are built by .github/workflows/build.yml on tag
 # vX.Y.Z and pulled by the Supervisor (no local build). `version` is bumped by

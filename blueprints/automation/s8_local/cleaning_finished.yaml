@@ -1,0 +1,98 @@
+blueprint:
+  name: 360 S8 – cleaning finished
+  description: >-
+    Notifies when the robot is back on the dock after cleaning, with the cleaned area and
+    time of the run (from the *Last clean* sensor, or the current clean area/time sensors).
+
+
+    Your notification actions can use `{{ message }}` and `{{ title }}`.
+  domain: automation
+  source_url: https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/cleaning_finished.yaml
+  author: 360 S8 Local
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    vacuum:
+      name: Robot vacuum
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: vacuum
+    last_clean_sensor:
+      name: Last clean sensor (optional)
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+              device_class: timestamp
+    area_sensor:
+      name: Current clean area sensor (optional, used without Last clean)
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+    time_sensor:
+      name: Current clean time sensor (optional, used without Last clean)
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+    notify_actions:
+      name: Notification actions
+      description: Use `{{ message }}` and `{{ title }}` in the action's data.
+      default: []
+      selector:
+        action: {}
+    persistent:
+      name: Also create a persistent notification
+      default: false
+      selector:
+        boolean: {}
+
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: !input vacuum
+    from: [cleaning, returning]
+    to: docked
+
+variables:
+  last_clean_sensor: !input last_clean_sensor
+  area_sensor: !input area_sensor
+  time_sensor: !input time_sensor
+  persistent: !input persistent
+
+actions:
+  # Give the bridge a moment to close the run in its history.
+  - delay:
+      seconds: 30
+  - variables:
+      title: "Robot vacuum finished"
+      message: >-
+        {% set runs = state_attr(last_clean_sensor, 'recent_runs') if last_clean_sensor else none %}
+        {% set r = runs[0] if runs else none %}
+        {% if r %}
+          Cleaned {{ r.area_m2 }} m² in {{ r.duration_min }} min{% if r.ended_as %} (ended: {{ r.ended_as }}){% endif %}.
+        {% elif area_sensor or time_sensor %}
+          Cleaned {{ states(area_sensor) if area_sensor else '?' }} m² in {{ states(time_sensor) if time_sensor else '?' }} min.
+        {% else %}
+          Back on the dock.
+        {% endif %}
+  - choose:
+      - conditions: "{{ persistent }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+              notification_id: s8_local_finished_blueprint
+  - choose: []
+    default: !input notify_actions

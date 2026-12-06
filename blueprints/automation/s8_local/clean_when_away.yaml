@@ -1,0 +1,137 @@
+blueprint:
+  name: 360 S8 – clean when everyone leaves
+  description: >-
+    Starts a full clean when nobody is home (the people you pick are all away; if you pick
+    nobody, when `zone.home` counts 0 people) for a few minutes. Only runs when the robot is
+    docked, its battery is high enough, inside the time window on the chosen weekdays, and
+    (optionally) if it hasn't cleaned yet today.
+
+
+    The integration's map safety still applies: the bridge refuses to start a robot that
+    isn't docked or on its saved map.
+  domain: automation
+  source_url: https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/clean_when_away.yaml
+  author: 360 S8 Local
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    vacuum:
+      name: Robot vacuum
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: vacuum
+    battery_sensor:
+      name: Battery sensor
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+              device_class: battery
+    min_battery:
+      name: Minimum battery
+      default: 60
+      selector:
+        number:
+          min: 10
+          max: 100
+          unit_of_measurement: "%"
+    people:
+      name: People (optional)
+      description: Everyone here must be away. Leave empty to use the number of people in `zone.home`.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: person
+    away_minutes:
+      name: Minutes away before starting
+      default: 10
+      selector:
+        number:
+          min: 0
+          max: 120
+          unit_of_measurement: min
+    after:
+      name: Not before
+      default: "08:00:00"
+      selector:
+        time: {}
+    before:
+      name: Not after
+      default: "20:00:00"
+      selector:
+        time: {}
+    weekdays:
+      name: Weekdays
+      default: [mon, tue, wed, thu, fri, sat, sun]
+      selector:
+        select:
+          multiple: true
+          options:
+            - {label: Monday, value: mon}
+            - {label: Tuesday, value: tue}
+            - {label: Wednesday, value: wed}
+            - {label: Thursday, value: thu}
+            - {label: Friday, value: fri}
+            - {label: Saturday, value: sat}
+            - {label: Sunday, value: sun}
+    once_per_day:
+      name: Skip if it already cleaned today
+      description: Needs the *Last clean* sensor below.
+      default: true
+      selector:
+        boolean: {}
+    last_clean_sensor:
+      name: Last clean sensor (optional)
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+              device_class: timestamp
+
+mode: single
+
+trigger_variables:
+  people: !input people
+triggers:
+  - trigger: template
+    value_template: >-
+      {% if people | length > 0 %}
+        {{ expand(people) | selectattr('state', 'eq', 'home') | list | length == 0 }}
+      {% else %}
+        {{ states('zone.home') | int(1) == 0 }}
+      {% endif %}
+    for:
+      minutes: !input away_minutes
+
+variables:
+  battery_sensor: !input battery_sensor
+  min_battery: !input min_battery
+  once_per_day: !input once_per_day
+  last_clean_sensor: !input last_clean_sensor
+
+conditions:
+  - condition: state
+    entity_id: !input vacuum
+    state: docked
+  - condition: template
+    value_template: "{{ states(battery_sensor) | float(0) >= min_battery | float }}"
+  - condition: time
+    after: !input after
+    before: !input before
+    weekday: !input weekdays
+  - condition: template
+    value_template: >-
+      {% set t = as_datetime(states(last_clean_sensor)) if last_clean_sensor else none %}
+      {{ not once_per_day or t is none or (t | as_local).date() < now().date() }}
+
+actions:
+  - action: vacuum.start
+    target:
+      entity_id: !input vacuum

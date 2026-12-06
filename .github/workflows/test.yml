@@ -29,3 +29,18 @@ jobs:
           python scripts/sync_dev_addon.py --check
       - name: Proxy patches apply to pinned upstream
         run: scripts/apply-proxy-patches.sh "$RUNNER_TEMP/cn360-proxy"
+
+  blueprints:
+    name: Blueprints validate with Home Assistant
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install Home Assistant
+        run: python -m pip install --upgrade pip homeassistant pyyaml
+      - name: Validate blueprints (schema, selectors, generated automations)
+        run: |
+          python scripts/check_blueprints.py
+          python scripts/validate_blueprints_ha.py

@@ -191,6 +191,10 @@ only covers the order and the checks. Placeholders: `<robot IP>`, `<HA host>`,
    at `127.0.0.1` (or keep the old address only if the bridge stays on the old host).
 8. Only after a few days without problems: enable commands on the add-on, switch from the
    dev to the stable add-on if desired, and decommission the old host.
+9. **Dashboard and automations.** Add the generated dashboard (*Settings → Dashboards → Add
+   dashboard → Community dashboards → 360 S8 robot vacuum*) or replace a hand-made one, and
+   import the blueprints ([README → Blueprints](../README.md#blueprints)) to replace
+   hand-written problem / consumable / offline notifications.
 
 Rollback (any step): set the router's gateway back to `<old proxy host>`, reset the
 robot's states, start the old proxy (`docker compose start`, watchdog timer, bridge),

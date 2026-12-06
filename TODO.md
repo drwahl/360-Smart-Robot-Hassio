@@ -31,7 +31,7 @@ Status as of 2026-12-06. Items are roughly in priority order within each section
 
 - [x] Start / zone clean / auto-wake refused off the saved map; map replaced/lost alerts; 30-day event log; proxy file logging.
 - [x] Map lifecycle: revisions vs. new maps, pinned home map + restore, stale maps hidden.
-- [ ] AGENTS.md for future development (write was denied; needs approval).
+- [x] AGENTS.md for future development.
 - [ ] Re-check zones and room names on the restored older map.
 - [ ] Multi-robot support in proxy, bridge and integration.
 

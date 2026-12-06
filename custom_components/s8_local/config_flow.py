@@ -6,7 +6,8 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import CONF_TOKEN, DOMAIN
-from .setup_helpers import ADDON_UNIQUE_ID, DEFAULT_PORT, base_url, discovery_data, matching_entry
+from .setup_helpers import (ADDON_UNIQUE_ID, DEFAULT_PORT, base_url, discovery_data, entry_port,
+                            matching_entry)
 
 
 class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -15,16 +16,19 @@ class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     _discovered = None
     _addon_name = '360 S8 Local'
 
-    async def _can_connect(self, host, port, token):
+    async def _check(self, host, port, token):
+        """None if the bridge answers with this token, else an error key for the form."""
         try:
             session = async_get_clientsession(self.hass)
             async with session.get(base_url(host, port) + '/api/status',
                                    headers={'Authorization': 'Bearer ' + token},
                                    timeout=aiohttp.ClientTimeout(total=5)) as response:
                 response.raise_for_status()
+        except aiohttp.ClientResponseError as exc:
+            return 'invalid_auth' if exc.status in (401, 403) else 'cannot_connect'
         except (aiohttp.ClientError, TimeoutError):
-            return False
-        return True
+            return 'cannot_connect'
+        return None
 
     async def async_step_import(self, user_input):
         """Legacy `s8_local:` YAML. Never adds a second entry for the same robot: once any
@@ -42,8 +46,8 @@ class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             host = user_input[CONF_HOST].strip()
             port = int(user_input.get(CONF_PORT) or DEFAULT_PORT)
             token = user_input[CONF_TOKEN]
-            if not await self._can_connect(host, port, token):
-                errors['base'] = 'cannot_connect'
+            if error := await self._check(host, port, token):
+                errors['base'] = error
             else:
                 await self.async_set_unique_id(host if port == DEFAULT_PORT else f'{host}:{port}')
                 self._abort_if_unique_id_configured()
@@ -88,9 +92,26 @@ class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         data = self._discovered
         if user_input is not None:
-            if await self._can_connect(data[CONF_HOST], data[CONF_PORT], data[CONF_TOKEN]):
+            if not (error := await self._check(data[CONF_HOST], data[CONF_PORT], data[CONF_TOKEN])):
                 return self.async_create_entry(title='360 S8', data=data)
-            errors['base'] = 'cannot_connect'
+            errors['base'] = error
         return self.async_show_form(
             step_id='hassio_confirm', errors=errors,
             description_placeholders={'addon': self._addon_name})
+
+    async def async_step_reauth(self, entry_data):
+        """The bridge rejected the stored token (401/403): ask for the current one."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        errors = {}
+        entry = self._get_reauth_entry()
+        if user_input is not None:
+            token = user_input[CONF_TOKEN].strip()
+            if not (error := await self._check(entry.data[CONF_HOST], entry_port(entry.data), token)):
+                return self.async_update_reload_and_abort(entry, data_updates={CONF_TOKEN: token})
+            errors['base'] = error
+        return self.async_show_form(
+            step_id='reauth_confirm', errors=errors,
+            data_schema=vol.Schema({vol.Required(CONF_TOKEN): str}),
+            description_placeholders={'host': base_url(entry.data[CONF_HOST], entry_port(entry.data))})

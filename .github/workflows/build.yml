@@ -1,0 +1,184 @@
+name: build add-on images
+
+# Prebuilt Home Assistant add-on images on ghcr.io (the Supervisor pulls them; see the
+# `image:` key in addon/*/config.yaml). Two channels:
+#
+#   push to main   -> dev:    ghcr.io/drwahl/{amd64,aarch64}-addon-s8_local_dev:<X.Y.Z+1>-dev.<run_number>
+#                             then a bot commit "[skip ci]" writes that version into
+#                             addon/s8_local_dev/config.yaml so HA shows "Update".
+#   tag vX.Y.Z     -> stable: ghcr.io/drwahl/{amd64,aarch64}-addon-s8_local:X.Y.Z
+#                             (tag must be on branch `stable` and match config.yaml +
+#                             manifest.json; fails if the image tag already exists),
+#                             then a GitHub release vX.Y.Z (HACS uses releases).
+#
+# Images are built from the checked-out commit with the repository root as build
+# context (addon/s8_local/Dockerfile), so each image contains exactly that commit.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io/drwahl
+
+jobs:
+  meta:
+    name: Version and checks
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.v.outputs.channel }}
+      slug: ${{ steps.v.outputs.slug }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pillow pyyaml
+      - name: Tests
+        run: ./run_tests.sh
+      - name: Compute channel and version
+        id: v
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          stable="$(python -c "import yaml; print(yaml.safe_load(open('addon/s8_local/config.yaml'))['version'])")"
+          if [ "$REF_TYPE" = tag ]; then
+            tag_version="${REF_NAME#v}"
+            [ "$tag_version" = "$stable" ] || { echo "::error::tag $REF_NAME != addon/s8_local/config.yaml version $stable"; exit 1; }
+            git fetch --no-tags origin stable
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/stable \
+              || { echo "::error::tag $REF_NAME is not on branch stable"; exit 1; }
+            { echo channel=stable; echo slug=s8_local; echo "version=$stable"; } >> "$GITHUB_OUTPUT"
+          elif [ "$REF_NAME" = main ]; then
+            # Next patch of the stable version, so dev sorts above the current stable
+            # release and below the next one: 0.3.0 -> 0.3.1-dev.<run_number>.
+            IFS=. read -r ma mi pa <<< "$stable"
+            dev="${ma}.${mi}.$((pa + 1))-dev.${RUN_NUMBER}"
+            { echo channel=dev; echo slug=s8_local_dev; echo "version=$dev"; } >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::builds run only for main and vX.Y.Z tags (got $REF_TYPE $REF_NAME)"; exit 1
+          fi
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+          - arch: aarch64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name and base
+        id: img
+        env:
+          ARCH: ${{ matrix.arch }}
+          SLUG: ${{ needs.meta.outputs.slug }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          base="$(sed -n -E "s/^  ${ARCH}: *//p" addon/s8_local/build.yaml)"
+          [ -n "$base" ] || { echo "::error::no build_from for $ARCH"; exit 1; }
+          image="${REGISTRY}/${ARCH}-addon-${SLUG}"
+          { echo "base=$base"; echo "image=$image"; } >> "$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "${image}:${VERSION}" >/dev/null 2>&1; then
+            echo "::error::${image}:${VERSION} already exists; bump the version"; exit 1
+          fi
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: addon/s8_local/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          build-args: |
+            BUILD_FROM=${{ steps.img.outputs.base }}
+            BUILD_ARCH=${{ matrix.arch }}
+            BUILD_VERSION=${{ needs.meta.outputs.version }}
+            BUILD_REF=${{ github.sha }}
+          tags: |
+            ${{ steps.img.outputs.image }}:${{ needs.meta.outputs.version }}
+            ${{ steps.img.outputs.image }}:latest
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+  bump-dev:
+    name: Publish dev version
+    needs: [meta, build]
+    if: needs.meta.outputs.channel == 'dev'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Commit version to addon/s8_local_dev/config.yaml
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for _ in 1 2 3; do
+            git pull --rebase --quiet origin main
+            sed -i -E "s/^version: .*/version: \"${VERSION}\"/" addon/s8_local_dev/config.yaml
+            git diff --quiet && { echo "already at ${VERSION}"; exit 0; }
+            git commit -qam "s8_local_dev ${VERSION} [skip ci]"
+            git push origin HEAD:main && exit 0
+            git reset --hard --quiet HEAD~1
+            sleep 5
+          done
+          echo "::error::could not push the version bump"; exit 1
+
+  release:
+    name: GitHub release
+    needs: [meta, build]
+    if: needs.meta.outputs.channel == 'stable'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "release $TAG exists"; exit 0; fi
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes

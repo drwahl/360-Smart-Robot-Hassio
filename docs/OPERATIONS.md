@@ -170,7 +170,9 @@ only covers the order and the checks. Placeholders: `<robot IP>`, `<HA host>`,
    `ss -ltnp | grep -E ':(80|8080|4468|8787) '`. Fix conflicts before continuing.
 3. **Carry over state (optional).** Copy the old host's `pushkey.txt`, mitmproxy CA
    (`~/.mitmproxy`) and the bridge's `state.sqlite3` into the add-on's `/data`
-   (`/data/proxy/`, `/data/mitmproxy/`, `/data/bridge/`) with the add-on stopped. Without
+   (`/data/proxy/`, `/data/mitmproxy/`, `/data/bridge/`; on the host under
+   `/mnt/data/supervisor/addons/data/<repo-id>_s8_local_dev/`, needs host SSH access) with
+   the add-on stopped. Without
    the CA, the robot must trust the add-on's new CA (see upstream cn360-proxy).
 4. **Enable the redirect.** Set `robot_ip: <robot IP>` and `manage_iptables: true`, restart
    the add-on. The log must show `iptables redirect for <robot IP> -> :8080`. Nothing

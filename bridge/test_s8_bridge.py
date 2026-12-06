@@ -563,6 +563,15 @@ class MapLifecycleBridgeTests(FakeProxyMixin, unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
 
+    def test_health_needs_no_token_and_reports_stream(self):
+        b.STATE.current['proxy_stream'] = True
+        tok, b.TOKEN = b.TOKEN, 'secret'
+        try:
+            status, body = self.http('GET', '/api/health')
+            self.assertEqual((status, body['ok'], body['proxy_stream']), (200, True, True))
+            self.assertEqual(self.http('GET', '/api/status')[0], 401)
+        finally: b.TOKEN = tok; b.STATE.current.pop('proxy_stream', None)
+
     def test_pin_hide_endpoints_and_filtered_list(self):
         import time as _t
         write_story(OLD)

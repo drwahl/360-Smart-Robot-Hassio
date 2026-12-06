@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 
 from s8_local import Store, map_metadata, map_frame, render_map, load_code_table
+import s8_latency
 
 STATE = Store(os.environ.get('S8_STATE', str(Path(__file__).with_name('state.sqlite3'))))
 load_code_table(os.environ.get('S8_CODE_TABLE', str(Path(__file__).with_name('error_codes.json'))))
@@ -206,6 +207,8 @@ def send_command(kind, name, body):
                               'or in a mapped room, or send again with force=true.')
     woke = ensure_awake(cmd.infoType, bool(body.get('auto_wake')))
     _raw_send(cmd.infoType, cmd.data)
+    st = STATE.get_state('status')
+    s8_latency.sent(STATE.log_event, name, cmd.infoType, (st.get('mode'), st.get('subMode')) if st else None)
     LAST_COMMAND.clear()
     LAST_COMMAND.update(kind=kind, name=name, infoType=cmd.infoType, data=cmd.data,
                         verified=cmd.verified_on_s8, at=time.time(), woke_robot_s=round(woke, 1) or None)
@@ -312,6 +315,7 @@ def _resolve_reply(msg):
         with REPLY_COND:
             REPLIES[str(r['infoType'])] = (time.time(), r.get('result'))
             REPLY_COND.notify_all()
+        s8_latency.ack(STATE.log_event, r['infoType'])
 
 
 def robot_request(info_type, data, timeout=45, auto_wake=False, wakes=False):
@@ -731,6 +735,7 @@ def _ingest_locked(msg):
             STATE.log_event('mode', f"{old.get('mode')} -> {st.get('mode')}"
                             + (f" ({st.get('subMode')})" if st.get('subMode') not in (None, 'null') else ''),
                             source='robot', detail={k: st.get(k) for k in ('mode','subMode','pos','elec','cleanId','errorState')})
+        s8_latency.status(STATE.log_event, st.get('mode'), st.get('subMode'))
         STATE.update_status(st)
         STATE.current['status_at'] = time.time()
         _check_map_change(st)

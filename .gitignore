@@ -13,3 +13,4 @@ secrets.yaml
 certs/
 logs/
 data/
+addon/s8_local/src/

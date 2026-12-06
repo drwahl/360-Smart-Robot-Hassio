@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run every test suite in the repo. Usage: ./run_tests.sh
-set -e
+set -eo pipefail
 cd "$(dirname "$0")"
 ( cd bridge && python3 -W ignore::ResourceWarning -m unittest discover -p 'test_*.py' 2>&1 | tail -3 )
 [ -f proxy-patches/test_area_setting.py ] && ( cd proxy-patches && PYTHONPATH=../bridge python3 -W ignore::ResourceWarning -m unittest test_area_setting 2>&1 | tail -3 )

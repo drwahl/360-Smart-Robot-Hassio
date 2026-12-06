@@ -67,6 +67,14 @@ check(dev.get('stage') == 'experimental', 'dev add-on must be stage: experimenta
 check(manifest['version'] == str(stable['version']),
       f'manifest.json version {manifest["version"]} != stable add-on version {stable["version"]}')
 
+# Every Dockerfile COPY source from addon/ must be re-included in .dockerignore.
+allowed = [ln[1:].strip() for ln in open(os.path.join(ROOT, '.dockerignore')) if ln.startswith('!')]
+for ln in open(os.path.join(ROOT, 'addon/s8_local/Dockerfile')):
+    if ln.startswith('COPY addon/'):
+        src = ln.split()[1]
+        check(any(src == a or src.startswith(a.rstrip('/') + '/') for a in allowed),
+              f'.dockerignore does not include Dockerfile COPY source {src}')
+
 if errors:
     print('metadata check FAILED:\n  ' + '\n  '.join(errors), file=sys.stderr)
     sys.exit(1)

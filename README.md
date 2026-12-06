@@ -153,6 +153,8 @@ All endpoints need `Authorization: Bearer <token>` when bound beyond loopback. R
 
 ## Development
 
+At-robot checklist for everything not yet verified on the S8: [docs/LIVE_TEST_PLAN.md](docs/LIVE_TEST_PLAN.md). Run all tests with `./run_tests.sh`.
+
 ```sh
 cd bridge && python3 -m unittest test_s8_zones test_s8_schedule test_s8_local test_s8_bridge
 cd custom_components/s8_local/www && node card_flow_test.js

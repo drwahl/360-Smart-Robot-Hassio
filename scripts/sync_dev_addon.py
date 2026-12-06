@@ -19,6 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'addon', 's8_local')
 DST = os.path.join(ROOT, 'addon', 's8_local_dev')
 COPIED = ['DOCS.md', 'build.yaml']
+BINARY = ['icon.png', 'logo.png']  # add-on store images (scripts/make_icons.py)
 DEFAULT_DEV_VERSION = '0.3.0-dev.0'
 
 
@@ -66,6 +67,10 @@ def expected():
     for name in COPIED:
         if os.path.exists(os.path.join(SRC, name)):
             files[name] = read(os.path.join(SRC, name))
+    for name in BINARY:
+        if os.path.exists(os.path.join(SRC, name)):
+            with open(os.path.join(SRC, name), 'rb') as f:
+                files[name] = f.read()
     tdir = os.path.join(SRC, 'translations')
     if os.path.isdir(tdir):
         for name in sorted(os.listdir(tdir)):
@@ -78,15 +83,21 @@ def main(argv):
     bad = []
     for rel, content in expected().items():
         path = os.path.join(DST, rel)
-        current = read(path) if os.path.exists(path) else None
+        binary = isinstance(content, bytes)
+        if os.path.exists(path):
+            with open(path, 'rb') as f:
+                raw = f.read()
+            current = raw if binary else raw.decode('utf-8')
+        else:
+            current = None
         if current == content:
             continue
         if check:
             bad.append(rel)
         else:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(content)
+            with open(path, 'wb') as f:
+                f.write(content if isinstance(content, bytes) else content.encode('utf-8'))
             print(f'wrote addon/s8_local_dev/{rel}')
     # Stale translations in the dev add-on.
     tdir = os.path.join(DST, 'translations')

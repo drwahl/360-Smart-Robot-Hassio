@@ -5,7 +5,8 @@
  *   title: Vacuum            # optional
  *   max_height: 60vh       # optional; map height cap (vh or px). −/＋ on the card adjust it per browser.
  *
- * View: floor plan + rooms, no-go / mop-only zones, virtual walls, dock and robot.
+ * View: floor plan + rooms, no-go / mop-only zones, virtual walls, dock, robot and its cleaning
+ *       path (live while cleaning, refreshed every 3 s; otherwise the last run, faded).
  * Clean: tap rooms to select, then "Clean selected".
  * Edit (admins): draw no-go / mop-only boxes or walls, select a zone to label or delete,
  *                undo the last change. Every edit is snapshotted by the bridge first.
@@ -22,7 +23,8 @@ const ZONE_STYLE = {
   area: { stroke: '#00a050', fill: 'rgba(0,170,80,0.18)', label: 'Clean area' },  // zone clean (not saved)
 };
 const SCALE = 2; // must match the bridge's /api/card/floor.png scale
-const CARD_BUILD = '5';
+const CARD_BUILD = '6';
+const LIVE_REFRESH = 3; // seconds between card refreshes while the robot is cleaning
 
 class S8MapCard extends HTMLElement {
   setConfig(config) {
@@ -41,7 +43,17 @@ class S8MapCard extends HTMLElement {
     const first = !this._built;
     this._hass = hass;
     if (first) { this._built = true; this._build(); this._load(); }
-    if (!this._timer && this.isConnected) this._timer = setInterval(() => this._load(), this._config.refresh * 1000);
+    if (!this._timer && this.isConnected) this._schedule();
+  }
+
+  // Poll every LIVE_REFRESH s while the robot cleans (live path/position), else config.refresh.
+  _interval() { return (this._data && this._data.cleaning ? LIVE_REFRESH : this._config.refresh) * 1000; }
+  _schedule() {
+    const ms = this._interval();
+    if (this._timer && this._timerMs === ms) return;
+    clearInterval(this._timer);
+    this._timerMs = ms;
+    this._timer = setInterval(() => this._load(), ms);
   }
 
   disconnectedCallback() {
@@ -51,7 +63,7 @@ class S8MapCard extends HTMLElement {
   connectedCallback() {
     // Re-attaching (e.g. switching dashboard tabs) restarts polling.
     if (this._onWinResize) window.addEventListener('resize', this._onWinResize);
-    if (this._hass && !this._timer) { this._load(); this._timer = setInterval(() => this._load(), this._config.refresh * 1000); }
+    if (this._hass && !this._timer) { this._load(); this._schedule(); }
   }
   getCardSize() { return 8; }
   static getStubConfig() { return {}; }
@@ -66,6 +78,7 @@ class S8MapCard extends HTMLElement {
       if (storyChanged || !this._img) await this._loadFloor();
       if (!this._actionErr) this._err = '';
       this._checkPending();
+      if (this._timer) this._schedule();  // switch between live and normal refresh
     } catch (e) {
       this._err = `Map unavailable: ${e.message || e}`;
     }
@@ -266,6 +279,8 @@ class S8MapCard extends HTMLElement {
       out += `<text x="${cx}" y="${cy}" font-size="18" text-anchor="middle" fill="#111" stroke="#fff" stroke-width="3"
                 paint-order="stroke" pointer-events="none">${this._esc(r.name)}</text>`;
     }
+    // cleaning path: under the zones, thin and semi-transparent
+    out += this._pathSvg();
     // zones
     for (const z of d.zones) {
       const st = ZONE_STYLE[z.type] || ZONE_STYLE.no_go;
@@ -294,6 +309,7 @@ class S8MapCard extends HTMLElement {
                 <path d="M${x - 5} ${y + 1} L${x} ${y - 5} L${x + 5} ${y + 1} M${x - 3.5} ${y} V${y + 5} H${x + 3.5} V${y}"
                   fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/><title>Dock</title></g>`;
     }
+    out += this._robotSvg();
     // zone-clean boxes (numbered, tap to remove)
     this._areas.forEach((r, i) => {
       const [a, b] = [this._px([r[0], r[1]]), this._px([r[2], r[3]])];
@@ -331,6 +347,31 @@ class S8MapCard extends HTMLElement {
       }
     }
     return out;
+  }
+
+  // Cleaning path as one polyline (mm points -> image px). Live run: blue; last run: faded grey.
+  _pathSvg() {
+    const p = this._data.path;
+    if (!p || !Array.isArray(p.points) || p.points.length < 2) return '';
+    const pts = p.points.map((q) => this._px(q).map((v) => Math.round(v * 10) / 10).join(',')).join(' ');
+    const live = !!p.active;
+    return `<polyline class="path" points="${pts}" fill="none" stroke="${live ? '#1e64ff' : '#666'}"
+              stroke-opacity="${live ? 0.55 : 0.3}" stroke-width="${live ? 2.5 : 2}" stroke-linejoin="round"
+              stroke-linecap="round" pointer-events="none"/>`;
+  }
+
+  // Robot marker at its reported position. No heading arrow: the unit of `phi` is unconfirmed.
+  // Hidden while docked (the dock icon is there) and when the position is unknown ([0, 0]).
+  _robotSvg() {
+    const r = this._data.robot;
+    const pos = r && r.pos;
+    if (!Array.isArray(pos) || pos.length !== 2 || (pos[0] === 0 && pos[1] === 0)) return '';
+    if (['charge', 'fullcharge'].includes(r.mode) && this._data.dock) return '';
+    const [x, y] = this._px(pos);
+    const live = !!this._data.cleaning;
+    return `<g class="robot" pointer-events="none"><circle cx="${x}" cy="${y}" r="10" fill="${live ? '#1e64ff' : '#555'}"
+              stroke="#fff" stroke-width="3"/><circle cx="${x}" cy="${y}" r="3.5" fill="#fff"/>
+              <title>Robot (${this._esc(r.mode || '?')})</title></g>`;
   }
 
   _renderSelection() {

@@ -337,6 +337,72 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(b.STATE.dock('SN1-DOCK')['pos'], [-28, 27])
         self.assertGreater(b.STATE.current.get('status_at', 0), 0)
 
+    def test_path_poller_lifecycle_and_storage(self):
+        """Poll while cleaning, persist the run (downsampled) when it ends, expose it to the card."""
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.PATH.finish()
+        robot_path = [[i, -i] for i in range(1500)]
+        asked = []
+
+        def fake(start):
+            asked.append(start)
+            chunk = robot_path[start:start + 1024]
+            return {'pathID': 66001, 'startPos': start, 'pointCounts': len(chunk),
+                    'totalPoints': len(robot_path), 'posArray': chunk}
+        orig_max = b.STATE.PATH_MAX_POINTS; b.STATE.PATH_MAX_POINTS = 1000
+        try:
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+            self.assertEqual(b.path_tick(fake), 'idle'); self.assertEqual(asked, [])
+            b.STATE.update_status({'mode': 'sweep', 'cleanId': NEW, 'pos': [100, 100]})
+            self.assertEqual(b.path_tick(fake), 'polled')
+            self.assertEqual(asked, [0, 1024])
+            v = b.path_view()
+            self.assertTrue(v['active']); self.assertEqual(len(v['current']['points']), 1500)
+            self.assertEqual(v['robot']['pos'], [100, 100])
+            cp = b.card_path()
+            self.assertTrue(cp['active']); self.assertLessEqual(len(cp['points']), b.CARD_PATH_POINTS)
+            # disconnected: no requests
+            b.STATE.current['link'] = {'robot_connected': False}; asked.clear()
+            self.assertEqual(b.path_tick(fake), 'idle'); self.assertEqual(asked, [])
+            b.STATE.current['link'] = {'robot_connected': True}
+            # robot failing to answer doesn't break the tracker
+            def boom(start): raise TimeoutError('no answer')
+            self.assertEqual(b.path_tick(boom), 'polled')
+            # run ends (docked): final fetch, then persisted downsampled, tracker reset
+            robot_path += [[9000, 9000]]
+            b.STATE.update_status({'mode': 'charge', 'cleanId': NEW, 'pos': [0, 5]})
+            asked.clear()
+            self.assertEqual(b.path_tick(fake), 'finished')
+            self.assertEqual(asked, [1024])
+            self.assertIsNone(b.PATH.path_id)
+            last = b.STATE.last_path_run(NEW)
+            self.assertEqual((last['path_id'], last['total'], len(last['points'])), (66001, 1501, 1000))
+            self.assertEqual(last['points'][-1], [9000, 9000])
+            self.assertEqual(b.path_tick(fake), 'idle')
+            v = b.path_view(50)
+            self.assertFalse(v['active']); self.assertIsNone(v['current'])
+            self.assertEqual(len(v['last']['points']), 50)
+            cp = b.card_path()
+            self.assertFalse(cp['active']); self.assertEqual(cp['path_id'], 66001)
+        finally:
+            b.STATE.PATH_MAX_POINTS = orig_max
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_path_runs_capped(self):
+        orig = b.STATE.PATH_KEEP_RUNS; b.STATE.PATH_KEEP_RUNS = 3
+        try:
+            for i in range(5):
+                b.STATE.save_path_run({'path_id': 100 + i, 'story_id': 'SN1-CAP', 'ended_at': 1000 + i,
+                                       'points': [[i, i], [i + 1, i]]})
+            n = b.STATE.db.execute('SELECT COUNT(*) FROM path_runs').fetchone()[0]
+            self.assertEqual(n, 3)
+            self.assertEqual(b.STATE.last_path_run('SN1-CAP')['path_id'], 104)
+            b.STATE.save_path_run({'path_id': 1, 'points': []})  # empty runs are not stored
+            self.assertIsNone(b.STATE.db.execute('SELECT 1 FROM path_runs WHERE path_id=1').fetchone())
+        finally:
+            b.STATE.PATH_KEEP_RUNS = orig
+            b.STATE.db.execute('DELETE FROM path_runs'); b.STATE.db.commit()
+
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path
         t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,

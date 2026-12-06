@@ -1,93 +1,86 @@
 # TODO
 
-Status as of 2026-12-04 (late evening). Items are roughly in priority order within each section.
+Status as of 2026-12-06. Items are roughly in priority order within each section. Most open items now need a live test at the robot; the step-by-step checklist is [`docs/LIVE_TEST_PLAN.md`](docs/LIVE_TEST_PLAN.md).
 
 ## Needs someone at the robot
 
 - [x] **Capture an app map edit.** Zones go straight to the robot (`30000` composite `21003` zone list + `21023` enabled ids). Room renames and per-room suction/water/passes are saved in 360's cloud: the robot gets `26100 areaModify` and fetches `/clean/record/getAreaSetting` through the proxy.
-- [x] **Remote wake.** No dedicated wake command exists. While dormant the robot answers reads (schedule, Wi-Fi) and pause, ignores settings, and is woken by start (~19-30 s) or dock (also queues a return-to-dock). Start/dock now pass through while asleep; settings/schedule writes either fail fast or, with `switch.*_auto_wake` on, wake it with start then pause first (live-tested: 30.5 s, setting accepted).
-- [ ] **Auto-wake movement.** Confirm how far the robot moves during the ~2 s between waking and the pause; if it's noticeable, try sending pause earlier (as soon as the start ack arrives) or test whether dock-then-stop wakes it with less movement.
-- [ ] Test a schedule write (`21001`) while dormant; if the robot accepts it, drop the auto-wake requirement for schedule changes.
-- [x] **Real fault test.** Real fault seen live: `errorState: [-2605]` "cannot reach the specified area" → alert, problem sensor, notification, auto-cleared when the robot cleared it; then notice 5058 "where is the charging dock". S8 uses negative fault codes; positive aliases removed from `error_codes.json`. (Lift/brush-jam tests skipped.)
-- [ ] **Verify the built-but-hidden commands** (enable with `S8_ENABLE_UNVERIFIED=true` on the bridge, test each, then mark `verified_on_s8=True` in `bridge/s8_commands.py`):
-  - [ ] Room cleaning (`21005 areaClean` via HA segments / `vacuum.clean_area`). The app also uses a `21023` + `21005 appointClean` composite (`30000`); fall back to that if `areaClean` is ignored.
+- [x] **Remote wake.** No dedicated wake command exists. While dormant the robot answers reads and pause, ignores settings, and is woken by start (~19-30 s) or dock. Settings/schedule/zone writes fail fast or, with `switch.*_auto_wake` on, wake it first.
+- [x] **Real fault test.** Negative fault codes (e.g. `-2605`) alert, notify and auto-clear; positive aliases removed from `error_codes.json`.
+- [ ] **Auto-wake movement.** Code done: stop is sent as soon as the wake command is acked (or the robot reports awake), with `S8_WAKE_METHOD=start_pause|dock_stop`. Live: compare how far the robot moves with each method.
+- [ ] **Dormant schedule write.** Code done: `S8_SCHEDULE_WRITE_DORMANT=true` tries `21001` without waking and falls back to auto-wake. Live: confirm whether the robot accepts it; if so, make it the default.
+- [ ] **Verify the built-but-hidden commands** (`S8_ENABLE_UNVERIFIED=true`, test each, then set `verified_on_s8=True` in `bridge/s8_commands.py`):
+  - [ ] Room cleaning (`21005 areaClean`). The `21023` + `21005 appointClean` composite fallback has no builder yet; needs an app capture if `areaClean` is ignored.
   - [ ] Spot clean, edge clean.
-  - [ ] Fan speed / suction (`21022`; S8 value names are a guess: quiet/auto/strong/max).
-  - [ ] Settings: LED, gentle edges, carpet deep clean, carpet recognition, kitchen-last, hallways-twice, voice volume (`21024`).
-- [ ] **Schedule with rooms / suction.** Create a room-specific schedule from HA and confirm the robot runs it as intended (only whole-home one-offs were write-tested).
-- [ ] **Zone cleaning** (`21032`, draw-a-rectangle).
-- [ ] Find-robot, reboot.
+  - [ ] Fan speed / suction (`21022`; value names are a guess).
+  - [ ] Settings (`21024`): LED, gentle edges, carpet deep clean, carpet recognition, kitchen-last, hallways-twice, voice volume.
+  - [ ] Find robot (`21020 {ctrlCode:3010}`, from the S6 integration) and reboot (`21024 {cmd:reboot}`, from the S6 app); HA buttons stay unavailable until enabled.
+- [ ] **Schedule with rooms / suction.** Create a room-specific schedule from HA and confirm the robot runs it.
+- [ ] **Zone cleaning** (`s8_local.clean_area`, `30000` composite of `21023` extraAreas + `21005 reAppointClean`, from an app capture): live-check a run. (`21032` isn't needed.)
+- [ ] **Zone writes and zone clean while asleep**: code done (same auto-wake / fail-fast handling as other writes); live-test.
 
 ## Map editing
 
-- [x] Decode the room/zone write format from the app capture.
-- [x] **Zones**: add/delete/clear no-go, mop-only no-go and virtual walls (`/api/zones`, `s8_local.add_zone` / `delete_zone` / `undo_zone_change`, `sensor.*_restricted_zones`). Snapshot before every write; undo restores it. Live-tested: robot ok, map push showed the zone after 27 s, undo restored the original.
-- [ ] **Rooms (local)**: serve the robot's `/clean/record/getAreaSetting` from the bridge and send `26100 areaModify` ourselves, so HA can rename rooms and set per-room suction/water/passes without 360. Keep 360's copy in sync or decide the bridge is authoritative.
-- [ ] Split/merge rooms, edit room outlines (format not captured yet).
-- [ ] Zone writes while the robot is asleep: untested (currently gated like other writes).
-- [x] **Map card** (`custom:s8-map-card`, on TEST → Vacuum): floor plan in app orientation with rooms, zones, walls and dock; draw no-go / no-mop boxes and walls, tap a zone to label or delete, undo; pending overlay with timer until the robot's map confirms; controls above the map; map height capped (default 60vh, −/＋ per browser). Zone labels stored in the bridge. Edits are admin-only.
-- [ ] Map card: room-clean button works once room cleaning is verified on the S8 (see "Verify the built-but-hidden commands").
-- [ ] Map card: show the robot's live position and cleaning path.
-- [ ] Map card: edit room outlines / split / merge (needs the room write format).
-- [ ] Per-room settings (suction, water, passes): supported by the S8 (seen in `getAreaSetting`); part of **Rooms (local)** above.
+- [x] Decode the room/zone write format; zones add/delete/undo with snapshots; interactive map card.
+- [ ] **Rooms (local)**: code merged (bridge-owned area settings served via `proxy-patches/AreaSetting.py`, `26100` from the bridge, HA rename/set/undo); gated by `S8_ROOMS_LOCAL` + unverified. Live-test, then decide whether the bridge or 360 is authoritative.
+- [ ] Split/merge rooms, edit room outlines (format not captured yet). Map card outline editing depends on this.
+- [ ] Map card: room-clean button works once room cleaning is verified.
+- [x] Map card: live robot position and cleaning path (`21011` polling). Unverified on a long run.
 
-## Map safety / troubleshooting (from the 2026-12-05 failed schedule)
+## Map safety / troubleshooting
 
-- [x] Root cause: starting/waking the robot outside its saved map (office, 2026-12-04) made it build new maps; the 2026-12-05 09:00 schedule then failed to relocalise ("no map loaded").
-- [x] Start / zone clean / auto-wake refused unless docked or inside a room of the saved map (`force` overrides).
-- [x] Alert when the active map is replaced (`new_map`) or dropped (`lost`); app-initiated changeMap is recognised and not alerted.
-- [x] Bridge event log (`/api/events`, 30 days; `sensor.*_last_event`) recording mode/map changes, notices, alerts and commands with source (ha / cloud / robot).
-- [x] Proxy file logging fixed (was never attached) and rotated (10 x 10 MB); debug RX logging removed.
-- [ ] AGENTS.md for future development (write was blocked; needs approval).
-- [ ] Re-check zones and the "Room 11"/"Test" name on the restored July 2024 map.
+- [x] Start / zone clean / auto-wake refused off the saved map; map replaced/lost alerts; 30-day event log; proxy file logging.
+- [x] Map lifecycle: revisions vs. new maps, pinned home map + restore, stale maps hidden.
+- [ ] AGENTS.md for future development (write was denied; needs approval).
+- [ ] Re-check zones and room names on the restored older map.
 - [ ] Multi-robot support in proxy, bridge and integration.
-- [ ] Handle the map the robot updates after every run (revisions vs. new maps; keep the user's chosen map).
-- [ ] Live cleaning path on the map card (21011 path points / 20002 updates).
 
 ## Home Assistant integration
 
-Done today: `vacuum` entity (start/pause/resume/dock verified on the S8), map camera in app orientation, multi-story map select with local restore (verified), problem alerts + notifications + `s8_local_alert` event, error-code table from 360's app, asleep sensor with fail-fast commands, robot schedules (switches + add/update/delete/DND services, write-tested live), settings switches/number, consumable reset buttons, last-clean history sensor, room segments for `vacuum.clean_area`.
-
-- [ ] **Stable schedule identity.** Schedule switches are keyed by position among the robot's schedules; deleting an earlier one shifts the others onto different switches. Key by content instead (or keep an id map in the bridge).
-- [ ] Example dashboard in the README (tile + vacuum commands, map card, status, schedules, consumables).
+- [x] Stable schedule identity (bridge-tracked ids + registry migration).
+- [x] Example dashboard in the README; translations / `strings.json`.
+- [x] Device name is HA's own (user-editable); `s8_local.rename_map` names saved maps and is covered by tests.
 - [ ] Consumable reset on the robot itself (see Cloud independence); today the buttons only reset HA's baseline.
-- [ ] Translations / `strings.json` for the config flow and service descriptions.
-- [x] **Names**: device renamed to "Vacuum" via HA's own device name (user-editable, entity ids unchanged); `s8_local.rename_map` names saved maps in the bridge. The 360 app's robot/map names live in the account cloud and aren't visible locally, so they don't sync (by choice).
-- [ ] Test `s8_local.rename_map` from HA.
-- [ ] The robot gets a new map id (`cleanId`) after re-mapping (e.g. `…1600000300`), so the multi-story list grows with stale entries. Decide how to merge or hide superseded maps.
 - [ ] Integration icon / brand (deferred).
 
 ## Reliability
 
-- [x] Proxy: reassemble cloud frames and local-control JSON split across 1 KiB reads (large commands like schedules were dropped).
-- [x] Proxy: pass the robot's TLS (port 443) push channel through instead of breaking it (robot was stuck offline after a reboot).
-- [ ] **Local control after reboot.** When the robot uses the TLS push channel, local commands can't reach it until it falls back to the plain port-80 channel (today that took a power cycle). Options: terminate that TLS channel in the proxy, or steer `/list/get` so the robot only ever gets port-80 endpoints.
-- [ ] **Start/dock latency.** Start and dock take 30–70 s; pause is near-instant. Timestamp proxy forward vs. robot ack to confirm it's robot-side.
-- [ ] **Health-based fail-open.** If the proxy dies while proxy-host is up, the robot loses cloud. pfSense gateway-down skip only covers proxy-host being unreachable. Add a health check that drops the policy route (or a watchdog that restarts / bypasses).
-- [ ] Long-run soak: cloud socket reconnects, push-key rotation on robot reboot, mitmweb flow memory growth.
-- [ ] Stop retaining full mitmweb flows in production (memory + sensitive data); keep only what the handlers need.
-- [ ] Clean up `*.pre-*` backup files on proxy-host (`python/*.pre-*`, `state.sqlite3.pre-history-fix`) once things are stable.
+- [x] Proxy: frame reassembly; TLS push passthrough.
+- [ ] **Local control after reboot.** Code done (`S8_FORCE_PLAIN_PUSH`, default on, `proxy-patches/PushSteering.py`): `/list/get` is steered to port-80 endpoints (so the proxy's own cloud socket also uses :80; before, it opened plain TCP to a TLS-only :443 endpoint), and non-TLS push connections to known push IPs on :443 are relayed locally. Live: deploy, reboot the robot, confirm local commands work immediately and the proxy logs forwarded cloud messages.
+- [ ] **Start/dock latency.** Instrumented: `latency` events (send → ack → first mode change, `latency_ms`) in the event log. Live: run start/dock a few times and read `/api/events`.
+- [ ] **Health-based fail-open.** Built: `GET /api/health`, `deploy/s8_health.py`, compose healthcheck, `s8-watchdog` systemd timer (restart; optional fail-open that stops answering the pfSense gateway monitor). Deploy and configure pfSense per `docs/OPERATIONS.md`.
+- [ ] **Lean flow retention.** Built: `deploy/start-mitmdump.sh` + compose override (mitmdump, no flow saving). Deploy and confirm push, story capture and area settings still work.
+- [ ] Long-run soak: cloud socket reconnects, push-key rotation on robot reboot, memory growth.
+- [ ] Clean up `*.pre-*` backup files on the proxy host (commands in `docs/OPERATIONS.md`).
 
 ## Cloud independence
 
-- [ ] Consumable reset on the robot (`/clean/dev/resetmaterial`; valid `material` values unknown, needs an app capture).
-- [ ] Map files: the proxy already captures/serves story files locally; confirm nothing else in the map flow needs 360's storage.
-- [ ] Replace cloud registration (`/clean/dev/register`, push key, `/list/get`) with a local implementation so the robot works with no Internet.
-- [ ] Decide on cloud fallback behaviour once fully local (the app should keep working when local fails).
+Design and findings: [`docs/CLOUD_INDEPENDENCE.md`](docs/CLOUD_INDEPENDENCE.md).
+
+- [ ] **Local registration.** Built behind `S8_CLOUD_MODE=off|fallback|local` (default off; `proxy-patches/LocalCloud.py` + EchoServer login/keepalive answers). Live-test:
+  - [ ] robot binds with a proxy-generated pushKey/sid (`/clean/dev/register`)
+  - [ ] local `/list/get`, `/clean/dev/sync`, commonconfig, consume/modelalias with the WAN blocked
+  - [ ] local `0x0002` login reply and `0x0000` keepalives with no cloud socket; whether the `21006` heartbeat needs an answer
+  - [ ] fallback: cloud first, local on connect error/timeout; recovery when the cloud returns
+  - [ ] bridge commands in `local` mode
+- [x] Decide cloud fallback behaviour: default off; `fallback` = 360 first, local on failure (app keeps working); `local` = fully local (app stops working).
+- [x] Map files: no OSS upload seen; only story GETs (captured/served by StoryFiles). Caveat: `changeMap` to a never-captured map still needs 360.
+- [ ] Consumable reset on the robot: `POST /clean/dev/resetmaterial sn=&material=<String>` (S6 decompile); valid `material` values unknown, needs an app capture of a reset.
 
 ## Packaging / release
 
-- [ ] Home Assistant add-on running the proxy + bridge inside HAOS (on hold). Move the pfSense policy route target from proxy-host to the HA host.
-- [ ] HACS-installable custom integration (`custom_components/s8_local`), config flow from the UI instead of YAML.
-- [ ] Upstream or vendor the cn360-proxy patch set (`proxy-patches/`).
-- [ ] CI: run `bridge` unit tests (34 today) and the card's node tests (`www/card_*_test.js`).
-- [ ] Publish to GitHub (all commits are local only; re-check for private data before pushing).
+- [ ] **Home Assistant add-on** (`addon/s8_local/`, `repository.yaml`): builds locally (amd64). Untested under the HA Supervisor and on aarch64. Then move the pfSense policy route from the current proxy host to the HA host.
+- [x] HACS metadata (`hacs.json`, manifest documentation/issue_tracker/codeowners); UI config flow exists.
+- [x] Patch set: `scripts/apply-proxy-patches.sh` builds a patched cn360-proxy at the pinned commit; `s8_addons.py` loads any `proxy-patches/` addon not already wired in `HttpHandler.py`. Upstreaming to cavefire/cn360-proxy still open.
+- [x] CI runs `./run_tests.sh`, validates add-on metadata and checks the patch applies (workflow hasn't run on GitHub yet).
+- [ ] **Publish to GitHub.** Follow [`docs/PUBLISH_AUDIT.md`](docs/PUBLISH_AUDIT.md): history rewrite for host names, real map ids and device names in old commits; decide on the commit author email.
 
 ## Known caveats
 
 - Error-code meanings come from 360's shared app table (`errorInfo_us.json`), not an S8-specific source.
 - Cleaning history starts from when the bridge began running; old cloud history is not imported (by choice).
 - The 360 app's "in use" map label can lag after a local map restore.
-- While asleep (idle off the charger) the robot ignores settings; start/dock wake it. Auto-wake (off by default) wakes it with start then pause, so it may move briefly.
-- Room names and per-room settings are still edited through the 360 app (cloud) until **Rooms (local)** lands.
-- Schedule weekday numbering assumes 0 = Sunday (matches the app's "every day" lists; not yet confirmed with a single-day schedule).
+- While asleep (idle off the charger) the robot ignores settings; start/dock wake it. Auto-wake (off by default) may move it briefly.
+- Room names and per-room settings are edited through the 360 app (cloud) unless **Rooms (local)** is enabled.
+- Schedule weekday numbering assumes 0 = Sunday (not yet confirmed with a single-day schedule).
+- The robot gets a new map id after re-mapping; stale maps are hidden automatically but stay in `/api/stories?all=1`.

@@ -1,19 +1,15 @@
 """Consumable reset buttons (local baseline) and quick actions."""
-import aiohttp
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN, device_info
+from .coordinator import S8ConfigEntry, S8Coordinator
+from .entity import S8Entity
 from .rules import ACTION_BUTTONS, command_available
 
-DEVICE = device_info()
+PARALLEL_UPDATES = 1  # one bridge request at a time
 CONSUMABLES = {'filter': 'Filter', 'mainBrush': 'Main brush', 'sideBrush': 'Side brush', 'sensor': 'Sensors'}
 
 
-class S8Button(CoordinatorEntity, ButtonEntity):
-    _attr_has_entity_name = True
-    _attr_device_info = DEVICE
+class S8Button(S8Entity[S8Coordinator], ButtonEntity):
 
     def __init__(self, coordinator, key, name, path, *, needs_commands=False, unverified=False,
                  category=None, icon=None):
@@ -30,15 +26,11 @@ class S8Button(CoordinatorEntity, ButtonEntity):
         return command_available(s, self.needs_commands, self.unverified) and super().available
 
     async def async_press(self):
-        try:
-            await self.coordinator.post(self.path, {})
-        except aiohttp.ClientResponseError as exc:
-            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.command(self.path, {})
 
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    c = hass.data[DOMAIN][entry.entry_id]
+async def async_setup_entry(hass, entry: S8ConfigEntry, async_add_entities):
+    c = entry.runtime_data.coordinator
     buttons = [S8Button(c, f'reset_{k}', f'Reset {v.lower()} counter', f'/api/materials/{k}/reset',
                         category=EntityCategory.CONFIG, icon='mdi:restore') for k, v in CONSUMABLES.items()]
     # Unverified actions (edge, spot, find, restart) stay unavailable unless the bridge runs

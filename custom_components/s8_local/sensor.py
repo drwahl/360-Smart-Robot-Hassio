@@ -1,7 +1,9 @@
 """S8 sensors (status, consumables, multi-story map, last clean)."""
 from homeassistant.components.sensor import SensorEntity,SensorEntityDescription
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN, device_info
+from .coordinator import S8ConfigEntry, S8Coordinator
+from .entity import S8Entity
+
+PARALLEL_UPDATES = 0  # read-only; the coordinator polls
 
 FIELDS = [
  ('battery','Battery','elec','%'),
@@ -16,15 +18,13 @@ FIELDS = [
  ('robot_online','Robot connected','robot_connected',None),
 ]
 
-class S8Sensor(CoordinatorEntity,SensorEntity):
-    _attr_has_entity_name=True
+class S8Sensor(S8Entity[S8Coordinator],SensorEntity):
     def __init__(self,coordinator,key,name,field,unit):
         super().__init__(coordinator)
         self.key=key;self.field=field
         self._attr_unique_id=f'360_s8_{key}'
         self._attr_name=name
         self._attr_native_unit_of_measurement=unit
-        self._attr_device_info=device_info()
         if key=='battery': self._attr_device_class='battery'
     @property
     def native_value(self):
@@ -38,15 +38,13 @@ class S8Sensor(CoordinatorEntity,SensorEntity):
         if isinstance(v,(list,dict)): return str(v)
         return v
 
-class MaterialSensor(CoordinatorEntity,SensorEntity):
-    _attr_has_entity_name=True
+class MaterialSensor(S8Entity[S8Coordinator],SensorEntity):
     def __init__(self,coordinator,name):
         super().__init__(coordinator)
         self.name_key=name
         self._attr_unique_id=f'360_s8_{name}_remaining'
         self._attr_name=f'{name} remaining'
         self._attr_native_unit_of_measurement='%'
-        self._attr_device_info=device_info()
     @property
     def native_value(self): return self.coordinator.data['materials'].get(self.name_key,{}).get('remaining_percent')
     @property
@@ -55,24 +53,20 @@ class MaterialSensor(CoordinatorEntity,SensorEntity):
         return {'local_reset_baseline':m.get('local_reset_baseline'),
                 'robot_consumed':m.get('robot_consumed'),'total':m.get('total')}
 
-async def async_setup_entry(hass,entry,async_add_entities):
-    coord=hass.data[DOMAIN][entry.entry_id]
+async def async_setup_entry(hass,entry:S8ConfigEntry,async_add_entities):
+    coord=entry.runtime_data.coordinator
     _rename_legacy_entity_ids(hass)
     async_add_entities([S8Sensor(coord,*args) for args in FIELDS]+[
         MaterialSensor(coord,name) for name in ('filter','mainBrush','sideBrush','sensor')]+
         [LastClean(coord), Zones(coord), Events(coord)])
 
 
-class Events(CoordinatorEntity,SensorEntity):
+class Events(S8Entity[S8Coordinator],SensorEntity):
     """Latest robot event (mode/map changes, notices, commands from HA or the 360 app).
     The last 25 are in the `events` attribute; the bridge keeps 30 days at /api/events."""
-    _attr_has_entity_name=True
     _attr_name='Last event'
     _attr_unique_id='360_s8_last_event'
     _attr_icon='mdi:text-box-search-outline'
-    def __init__(self,coordinator):
-        super().__init__(coordinator)
-        self._attr_device_info=device_info()
     def _ev(self): return self.coordinator.data.get('events') or []
     @property
     def native_value(self):
@@ -84,16 +78,12 @@ class Events(CoordinatorEntity,SensorEntity):
                           for e in self._ev()]}
 
 
-class Zones(CoordinatorEntity,SensorEntity):
+class Zones(S8Entity[S8Coordinator],SensorEntity):
     """Number of no-go zones / mop-only zones / virtual walls; the list (with ids for
     s8_local.delete_zone) and recent undo snapshots are attributes."""
-    _attr_has_entity_name=True
     _attr_name='Restricted zones'
     _attr_unique_id='360_s8_zones'
     _attr_icon='mdi:vector-square-remove'
-    def __init__(self,coordinator):
-        super().__init__(coordinator)
-        self._attr_device_info=device_info()
     def _z(self): return self.coordinator.data.get('zones') or {}
     @property
     def native_value(self): return len(self._z().get('zones') or [])
@@ -114,16 +104,12 @@ def _rename_legacy_entity_ids(hass):
             reg.async_update_entity(old,new_entity_id=new)
 
 
-class LastClean(CoordinatorEntity,SensorEntity):
+class LastClean(S8Entity[S8Coordinator],SensorEntity):
     """Most recent cleaning run recorded by the bridge (local history)."""
-    _attr_has_entity_name=True
     _attr_name='Last clean'
     _attr_unique_id='360_s8_last_clean'
     _attr_device_class='timestamp'
     _attr_icon='mdi:history'
-    def __init__(self,coordinator):
-        super().__init__(coordinator)
-        self._attr_device_info=device_info()
     def _runs(self): return self.coordinator.data.get('history') or []
     @property
     def native_value(self):

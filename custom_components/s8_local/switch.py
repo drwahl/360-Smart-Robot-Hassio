@@ -4,12 +4,14 @@ All settings except auto boost are unverified on the S8, so they only appear whe
 bridge has S8_ENABLE_UNVERIFIED=true. State comes from the robot's status report where the
 S8 reports the field; otherwise the switch is assumed-state.
 """
-import aiohttp
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN, device_info
+from .const import CONF_AUTO_WAKE
+from .coordinator import S8ConfigEntry, S8Coordinator
+from .entity import S8Entity, device_info
+from .schedule import setup_dynamic
+
+PARALLEL_UPDATES = 1  # one bridge request at a time
 
 # key, name, status field (None = not reported by the S8 status), verified on S8
 SWITCHES = [
@@ -23,10 +25,8 @@ SWITCHES = [
 ]
 
 
-class S8Switch(CoordinatorEntity, SwitchEntity):
-    _attr_has_entity_name = True
+class S8Switch(S8Entity[S8Coordinator], SwitchEntity):
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_device_info = device_info()
 
     def __init__(self, coordinator, key, name, field, verified):
         super().__init__(coordinator)
@@ -52,10 +52,7 @@ class S8Switch(CoordinatorEntity, SwitchEntity):
         return None if v is None else bool(v)
 
     async def _set(self, value):
-        try:
-            await self.coordinator.post(f'/api/setting/{self.key}', {'value': value})
-        except aiohttp.ClientResponseError as exc:
-            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
+        await self.coordinator.command(f'/api/setting/{self.key}', {'value': value}, refresh=False)
         self._assumed = value
         self.async_write_ha_state()
         await self.coordinator.async_request_refresh()
@@ -72,10 +69,10 @@ class AutoWakeSwitch(SwitchEntity):
     _attr_unique_id = '360_s8_auto_wake'
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = 'mdi:alarm'
-    _attr_device_info = device_info()
 
     def __init__(self, entry, coordinator):
         self.entry, self.coordinator = entry, coordinator
+        self._attr_device_info = device_info()
 
     @property
     def is_on(self): return self.coordinator.auto_wake
@@ -86,7 +83,6 @@ class AutoWakeSwitch(SwitchEntity):
                         'before settings or schedule changes while it is asleep.'}
 
     async def _set(self, on):
-        from . import CONF_AUTO_WAKE
         self.coordinator.auto_wake = on
         # Persist without reloading the integration.
         self.hass.config_entries.async_update_entry(self.entry, options={**self.entry.options, CONF_AUTO_WAKE: on})
@@ -96,9 +92,8 @@ class AutoWakeSwitch(SwitchEntity):
     async def async_turn_off(self, **kwargs): await self._set(False)
 
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    c = hass.data[DOMAIN][entry.entry_id]
+async def async_setup_entry(hass, entry: S8ConfigEntry, async_add_entities):
+    c = entry.runtime_data.coordinator
     async_add_entities([S8Switch(c, *s) for s in SWITCHES] + [AutoWakeSwitch(entry, c)])
-    from .schedule import setup_dynamic
-    sched = hass.data[DOMAIN][f'{entry.entry_id}_schedule']
+    sched = entry.runtime_data.schedule
     entry.async_on_unload(setup_dynamic(sched, async_add_entities))

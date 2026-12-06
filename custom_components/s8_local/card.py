@@ -13,7 +13,8 @@ from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from aiohttp import web
 from pathlib import Path
-from . import DOMAIN
+from .const import DOMAIN
+from .coordinator import async_get_data
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = '/s8_local_static/s8-map-card.js'
@@ -22,9 +23,8 @@ CARD_VERSION = '7'  # cache-bust for both scripts
 
 
 def _bridge(hass):
-    for k, v in hass.data.get(DOMAIN, {}).items():
-        if not k.endswith('_schedule'): return v
-    raise HomeAssistantError('360 S8 not set up')
+    """Coordinator of the loaded entry (HomeAssistantError if none is loaded)."""
+    return async_get_data(hass).coordinator
 
 
 class FloorView(HomeAssistantView):

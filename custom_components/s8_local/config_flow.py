@@ -5,7 +5,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from . import DOMAIN, CONF_TOKEN
+from .const import CONF_TOKEN, DOMAIN
 from .setup_helpers import ADDON_UNIQUE_ID, DEFAULT_PORT, base_url, discovery_data, matching_entry
 
 

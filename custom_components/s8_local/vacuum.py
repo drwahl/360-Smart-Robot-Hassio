@@ -1,13 +1,14 @@
 """Vacuum entity: start / pause / resume / return to dock, plus room cleaning (segments)."""
 import logging
-import aiohttp
 from homeassistant.components.vacuum import (Segment, StateVacuumEntity, VacuumActivity,
                                              VacuumEntityFeature)
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN, device_info
+import aiohttp
+from homeassistant.exceptions import ServiceValidationError
+from .coordinator import S8ConfigEntry, S8Coordinator, bridge_error
+from .entity import S8Entity
 
 _LOGGER = logging.getLogger(__name__)
+PARALLEL_UPDATES = 1  # one robot command at a time
 
 # S8 status "mode" -> HA activity. Seen on the S8: idle, sweep, pause, backcharge,
 # charge, fullcharge, dormant. Others come from the app's status handling.
@@ -30,15 +31,13 @@ def room_clean_path(status):
     return '/api/rooms/clean' if status.get('rooms_local_enabled') else '/api/command/rooms'
 
 
-class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
-    _attr_has_entity_name = True
+class S8Vacuum(S8Entity[S8Coordinator], StateVacuumEntity):
     _attr_name = None  # use the device name
     _attr_unique_id = '360_s8_vacuum'
-    _attr_device_info = device_info()
     _attr_fan_speed_list = FAN_SPEEDS
 
     def _status(self):
-        return (self.coordinator.data.get('status') or {})
+        return self.bridge_status
 
     @property
     def supported_features(self):
@@ -58,7 +57,7 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
     @property
     def activity(self):
         st = self._status()
-        if (self.coordinator.data.get('alerts') or {}).get('active'):
+        if (self.data.get('alerts') or {}).get('active'):
             return VacuumActivity.ERROR
         return ACTIVITY.get((st.get('status') or {}).get('mode'))
 
@@ -75,11 +74,7 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
     async def _send(self, path, body=None):
         # start/dock wake the robot themselves; the bridge rejects anything that can't run
         # while asleep (unless auto-wake is on) with a clear message.
-        try:
-            await self.coordinator.post(path, body or {})
-        except aiohttp.ClientResponseError as exc:
-            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.command(path, body or {})
 
     async def async_start(self):
         # Resume a paused run rather than starting a new full clean.
@@ -100,16 +95,19 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
         await self._send('/api/command/spot')
 
     async def async_set_fan_speed(self, fan_speed, **kwargs):
-        if fan_speed not in FAN_SPEEDS: raise HomeAssistantError(f'unknown fan speed {fan_speed}')
+        if fan_speed not in FAN_SPEEDS: raise ServiceValidationError(f'360 S8: unknown fan speed {fan_speed}')
         await self._send('/api/setting/suction', {'value': fan_speed})
 
     async def async_get_segments(self):
-        rooms = await self.coordinator.get('/api/rooms')
+        try:
+            rooms = await self.coordinator.get('/api/rooms')
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise bridge_error(exc) from exc
         return [Segment(id=str(r['id']), name=r['name']) for r in rooms]
 
     async def async_clean_segments(self, segment_ids, **kwargs):
         try: ids = [int(i) for i in segment_ids]
-        except ValueError as exc: raise HomeAssistantError('room ids must be integers') from exc
+        except ValueError as exc: raise ServiceValidationError('360 S8: room ids must be integers') from exc
         await self._send(room_clean_path(self._status()), {'rooms': ids})
 
     async def async_send_command(self, command, params=None, **kwargs):
@@ -120,5 +118,5 @@ class S8Vacuum(CoordinatorEntity, StateVacuumEntity):
             await self._send(f'/api/command/{command}', params or {})
 
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([S8Vacuum(hass.data[DOMAIN][entry.entry_id])])
+async def async_setup_entry(hass, entry: S8ConfigEntry, async_add_entities):
+    async_add_entities([S8Vacuum(entry.runtime_data.coordinator)])

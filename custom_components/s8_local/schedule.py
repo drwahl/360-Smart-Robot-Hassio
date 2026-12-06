@@ -1,41 +1,10 @@
-"""Robot schedules (stored on the robot): one switch per cleaning schedule + DND switch."""
-import logging
-from datetime import timedelta
-import aiohttp
+"""Robot schedules (stored on the robot): one switch per cleaning schedule + DND switch.
+(ScheduleCoordinator lives in coordinator.py.)"""
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
-from . import DOMAIN, device_info
-
-_LOGGER = logging.getLogger(__name__)
-DEVICE = device_info()
-
-
-class ScheduleCoordinator(DataUpdateCoordinator):
-    """Schedules change rarely and each read is a robot round-trip: poll every 5 min."""
-    def __init__(self, hass, bridge):
-        super().__init__(hass, _LOGGER, name='360 S8 schedule', update_interval=timedelta(minutes=5))
-        self.bridge = bridge
-
-    async def _async_update_data(self):
-        try:
-            return await self.bridge.get('/api/schedule', timeout=60)  # robot round-trip
-        except aiohttp.ClientResponseError as exc:
-            # 503 right after a bridge restart: no cache yet and the robot round-trip timed
-            # out or the robot is asleep. Keep the last known schedule instead of going unavailable.
-            if self.data and exc.status == 503: return self.data
-            raise UpdateFailed(f'schedule unavailable: {exc.message or exc.status}') from exc
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-            if self.data: return self.data
-            raise UpdateFailed(f'schedule unavailable: {exc}') from exc
-
-    async def change(self, path, body=None):
-        try:
-            view = await self.bridge.post(path, body or {}, timeout=150)
-        except aiohttp.ClientResponseError as exc:
-            raise HomeAssistantError(f'360 S8 schedule: {exc.message}') from exc
-        self.async_set_updated_data(view)
-        return view
+from homeassistant.exceptions import ServiceValidationError
+from .const import DOMAIN
+from .coordinator import ScheduleCoordinator
+from .entity import S8Entity
 
 
 def label(e):
@@ -55,11 +24,9 @@ def schedule_key(e, slot):
     return e.get('id') or str(slot)
 
 
-class ScheduleSwitch(CoordinatorEntity, SwitchEntity):
+class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     """Enable/disable one robot schedule. Identity is the bridge's stable schedule id, so deleting
     an earlier schedule doesn't move this switch onto another entry."""
-    _attr_has_entity_name = True
-    _attr_device_info = DEVICE
     _attr_icon = 'mdi:calendar-clock'
 
     def __init__(self, coordinator, key):
@@ -98,16 +65,14 @@ class ScheduleSwitch(CoordinatorEntity, SwitchEntity):
 
     async def _set(self, on):
         e = self._entry()
-        if not e: raise HomeAssistantError('schedule no longer exists')
+        if not e: raise ServiceValidationError('360 S8: schedule no longer exists')
         await self.coordinator.change(f"/api/schedule/{e['index']}/update", {'enabled': on})
 
     async def async_turn_on(self, **kw): await self._set(True)
     async def async_turn_off(self, **kw): await self._set(False)
 
 
-class DndSwitch(CoordinatorEntity, SwitchEntity):
-    _attr_has_entity_name = True
-    _attr_device_info = DEVICE
+class DndSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     _attr_unique_id = '360_s8_do_not_disturb'
     _attr_icon = 'mdi:sleep'
 

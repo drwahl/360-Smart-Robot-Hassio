@@ -1,14 +1,13 @@
 """Water level and volume (settings, unverified on the S8)."""
-import aiohttp
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import EntityCategory
-from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from . import DOMAIN, device_info
+from .coordinator import S8ConfigEntry, S8Coordinator
+from .entity import S8Entity
+
+PARALLEL_UPDATES = 1  # one bridge request at a time
 
 
-class S8Volume(CoordinatorEntity, NumberEntity):
-    _attr_has_entity_name = True
+class S8Volume(S8Entity[S8Coordinator], NumberEntity):
     _attr_name = 'Voice volume'
     _attr_unique_id = '360_s8_setting_volume'
     _attr_entity_category = EntityCategory.CONFIG
@@ -17,7 +16,6 @@ class S8Volume(CoordinatorEntity, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
     _attr_icon = 'mdi:volume-high'
-    _attr_device_info = device_info()
 
     def _status(self): return self.coordinator.data.get('status') or {}
 
@@ -31,12 +29,8 @@ class S8Volume(CoordinatorEntity, NumberEntity):
         return (self._status().get('status') or {}).get('vol')
 
     async def async_set_native_value(self, value):
-        try:
-            await self.coordinator.post('/api/setting/volume', {'value': int(value)})
-        except aiohttp.ClientResponseError as exc:
-            raise HomeAssistantError(f'360 S8: {exc.message}') from exc
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.command('/api/setting/volume', {'value': int(value)})
 
 
-async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([S8Volume(hass.data[DOMAIN][entry.entry_id])])
+async def async_setup_entry(hass, entry: S8ConfigEntry, async_add_entities):
+    async_add_entities([S8Volume(entry.runtime_data.coordinator)])

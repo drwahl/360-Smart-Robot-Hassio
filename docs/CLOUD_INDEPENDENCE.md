@@ -50,14 +50,39 @@ a later local answer reuses the key the robot already knows.
 
 Implementation: `proxy-patches/LocalCloud.py` (tests `test_local_cloud.py`).
 
-## 3. EchoServer local login/keepalive (step 3)
+## 3. Proxy wiring (in `cn360-proxy-s8.patch`, all gated on `S8_CLOUD_MODE`)
 
-Not yet patched into `cn360-proxy-s8.patch`: changing the TCP framing code
-without a live robot to verify is risky. Plan: in EchoServer, when
-`S8_CLOUD_MODE != off` and the upstream socket is absent/failed, answer `0x0002`
-with the login reply above and `0x0000` with `0x0001`. Needs a live test.
+Copy `LocalCloud.py` next to `HttpHandler.py` (it is imported optionally; if
+absent, behaviour is unchanged).
+
+- `HttpHandler.request` calls `LocalCloud.request` (local mode answers early;
+  the normal response handlers still run, so EchoServer picks up pushKey/sid).
+- `HttpHandler.response` calls `LocalCloud.response` first (fallback replaces a
+  5xx / non-JSON / endpoint-less answer; records 360's register credentials).
+- New `HttpHandler.error` + `mitm.py` `error` hook: on upstream connection
+  failure/timeout LocalCloud answers, then the normal response path runs.
+- `_handle_ip_response` does not repoint the cloud client when the `/list/get`
+  answer was ours (`X-S8-Local: 1`), otherwise it would connect to itself.
+- EchoServer:
+  - `local`: never connects to the cloud push server.
+  - `fallback`: a failed cloud connect no longer raises; reconnect loop keeps trying.
+  - `fallback`/`local`, cloud socket down: `_answer_robot_locally` parses robot
+    frames, answers `0x0002` login with `0x0005 0x0006 len id:<product>\nr:0`
+    and `0x0000` keepalive with `0x0005 0x0001`; data frames (incl. 21006
+    heartbeat) are dropped. Local-control injection is unaffected.
+  - `off`: byte-for-byte the previous behaviour.
+
+Verified offline: patch applies to upstream `c0592b3`, all modules compile, and
+a stubbed EchoServer split-feed test produced the expected login/keepalive replies.
 
 ## 4. Needs live testing
 - Robot accepts locally generated pushKey/sid and binds (`bindStatus:1`).
-- `fallback` timeout path with WAN blocked.
-- EchoServer local login/keepalive (once implemented).
+- `fallback` timeout path with WAN blocked (mitmproxy `error` hook fires; the
+  robot's own HTTP timeout must be longer than mitmproxy's upstream timeout).
+- EchoServer local login/keepalive: exact login reply framing (length field
+  assumed 2-byte big-endian, as in the 0x0006 cloud handshake) and whether the
+  robot needs replies to 21006 heartbeats.
+- `fallback` mid-session: if the cloud reconnects after a local login, the
+  cloud sees frames without a login; the robot may need a reconnect.
+- Commands from the bridge while in `local` mode (frames encrypted with the
+  local pushKey).

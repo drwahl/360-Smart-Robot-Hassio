@@ -164,3 +164,9 @@ CI runs it on every push (`.github/workflows/test.yml`). Tests use synthetic dat
 - Consumable resets change only the bridge's baseline.
 - Error-code meanings come from 360's table shared across models, not an S8-specific one.
 - Schedule weekday numbering assumes 0 = Sunday.
+
+## Installation (add-on / HACS)
+
+- **Add-on (HAOS / supervised)**: Settings → Add-ons → Add-on store → ⋮ → Repositories → add `https://github.com/drwahl/360-Smart-Robot-Hassio`, install **360 S8 Local**. It builds the pinned cn360-proxy with `proxy-patches/` (via `scripts/apply-proxy-patches.sh`) plus the bridge, maps options to the `S8_*` variables above and keeps state in the add-on's `/data`. Route the robot through the HA host and redirect its TCP 80/443 to port 8080 (or enable `manage_iptables`); see [`addon/s8_local/README.md`](addon/s8_local/README.md).
+- **Integration (HACS)**: HACS → Integrations → ⋮ → Custom repositories → add this repo as *Integration*, install **360 S8 Local**, restart, then add it under Devices & services (host `127.0.0.1` when using the add-on, token = the add-on's `bridge_token`).
+- **Proxy only**: `scripts/apply-proxy-patches.sh <dir>` produces a patched cn360-proxy tree for the upstream Docker setup.

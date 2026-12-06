@@ -134,3 +134,72 @@ def _dnd_position(value):
 
 def write_payload(current, value):
     return {'timeZone': current.get('timeZone'), 'value': value, 'appendMode': False}
+
+
+# ---- stable identity ------------------------------------------------------------
+# The robot's list has no ids, and HA needs a stable key per schedule so that deleting
+# schedule 1 doesn't move schedule 2 onto schedule 1's switch. The bridge remembers the
+# previous list's (id, signature) records and re-matches every read against them.
+DND_ID = 'dnd'
+
+
+def signature(pos, e):
+    """What identifies a cleaning entry: type, start (seconds/unix ts), weekdays, position
+    among the cleaning entries. The on/off switch and clean options are deliberately left out."""
+    return {'type': 'once' if is_one_off(e) else 'repeat', 'start': int(e.get('startTime') or 0),
+            'period': sorted(e.get('period') or []), 'pos': pos}
+
+
+def new_id(sig, taken):
+    """Short id derived from the entry's content when first seen (deterministic, so a bridge
+    whose state was wiped regenerates the same ids for unedited entries)."""
+    import hashlib
+    base = hashlib.sha1(f"{sig['type']}|{sig['start']}|{','.join(map(str, sig['period']))}".encode()).hexdigest()[:8]
+    i, out = 1, base
+    while out in taken or out == DND_ID:
+        i += 1; out = f'{base}-{i}'
+    return out
+
+
+def _score(old, new):
+    """Overlap between a remembered record and a fresh entry (0 = never the same schedule).
+    3: identical type/time/days (only the toggle or clean options changed, or it moved position);
+    2: same type, position and days (time edited in place);
+    1: same type and position, or same type/time-of-day/days (edited at another position)."""
+    if old['type'] != new['type']: return 0
+    same_time = old['start'] == new['start']
+    same_days = old['period'] == new['period']
+    same_pos = old['pos'] == new['pos']
+    if same_time and same_days: return 3
+    if same_pos and same_days: return 2
+    if same_pos: return 1
+    if new['type'] == 'repeat' and same_days and old['start'] % DAY == new['start'] % DAY: return 1
+    return 0
+
+
+def assign_ids(previous, value):
+    """Return (ids, records) for the robot's `value` list.
+
+    previous: records from the last call ([{'id', 'type', 'start', 'period', 'pos'}, ...]).
+    ids[i] is the id for value[i] ('dnd' for the do-not-disturb entry). Matching is greedy by
+    best overlap (see _score), preferring the closest position on ties, so every entry keeps its
+    id across edits of other entries, and an edited entry keeps its own id."""
+    previous = [r for r in previous or [] if isinstance(r, dict) and r.get('id')]
+    cleaning = [(i, signature(pos, e)) for pos, (i, e) in
+                enumerate((i, e) for i, e in enumerate(value) if not is_dnd(e))]
+    ids = [DND_ID if is_dnd(e) else None for e in value]
+    pairs = sorted(((_score(r, sig), -abs(r['pos'] - sig['pos']), -k, -j, k, j)
+                    for k, r in enumerate(previous) for j, (_, sig) in enumerate(cleaning)), reverse=True)
+    used_old, used_new = set(), set()
+    for score, _, _, _, k, j in pairs:
+        if score == 0: break
+        if k in used_old or j in used_new: continue
+        used_old.add(k); used_new.add(j)
+        ids[cleaning[j][0]] = previous[k]['id']
+    taken = {x for x in ids if x}
+    records = []
+    for i, sig in cleaning:
+        if ids[i] is None:
+            nid = new_id(sig, taken); ids[i] = nid; taken.add(nid)
+        records.append(dict(sig, id=ids[i]))
+    return ids, records

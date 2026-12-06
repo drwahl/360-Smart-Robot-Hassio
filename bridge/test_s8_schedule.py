@@ -77,5 +77,77 @@ class ScheduleTests(unittest.TestCase):
         self.assertIs(p['appendMode'], False)
 
 
+def rep(t, days=(0, 1, 2, 3, 4, 5, 6), on=True):
+    return dict(REPEAT, startTime=t, period=list(days), unlock=on)
+
+
+class ScheduleIdentityTests(unittest.TestCase):
+    """assign_ids keeps every robot entry on the same id across edits."""
+
+    def ids(self, value, prev=None):
+        return ss.assign_ids(prev, value)
+
+    def test_first_seen_ids_are_unique_and_deterministic(self):
+        value = [rep(32400), rep(32400), rep(63900, on=False), DND]  # two identical entries
+        ids, recs = self.ids(value)
+        self.assertEqual(ids[-1], 'dnd')
+        self.assertEqual(len(set(ids)), 4)
+        self.assertEqual(self.ids(value)[0], ids)  # same content -> same ids, even with no memory
+        self.assertEqual([r['id'] for r in recs], ids[:3])
+
+    def test_delete_earlier_keeps_later_ids(self):
+        a, b, c = rep(32400), rep(63900), rep(3600, days=[1])
+        ids, recs = self.ids([a, b, c, DND])
+        new_ids, _ = self.ids([b, c, DND], recs)  # deleted the first
+        self.assertEqual(new_ids, [ids[1], ids[2], 'dnd'])
+        new_ids, _ = self.ids([a, c, DND], recs)  # deleted the middle
+        self.assertEqual(new_ids, [ids[0], ids[2], 'dnd'])
+
+    def test_delete_first_with_same_days_does_not_steal(self):
+        # The remaining entry shares days with the deleted one and now sits at its position.
+        a, b = rep(32400), rep(63900)
+        ids, recs = self.ids([a, b])
+        self.assertEqual(self.ids([b], recs)[0], [ids[1]])
+
+    def test_toggle_and_option_edits_keep_id(self):
+        a, b = rep(32400), rep(63900)
+        ids, recs = self.ids([a, b, DND])
+        toggled = dict(a, unlock=False, cleanTimes=2, workNoisy='max', smartAreaIds=[3])
+        self.assertEqual(self.ids([toggled, b, DND], recs)[0], ids)
+
+    def test_time_edit_in_place_keeps_id(self):
+        a, b = rep(32400), rep(63900)
+        ids, recs = self.ids([a, b])
+        new_ids, recs2 = self.ids([rep(32700), b], recs)
+        self.assertEqual(new_ids, ids)
+        # and the id survives a second edit (records follow the new content)
+        self.assertEqual(self.ids([rep(33000), b], recs2)[0], ids)
+
+    def test_days_edit_in_place_keeps_id(self):
+        a, b = rep(32400), rep(63900)
+        ids, recs = self.ids([a, b])
+        self.assertEqual(self.ids([rep(32400, days=[1, 3]), b], recs)[0], ids)
+
+    def test_add_gets_new_id_others_keep(self):
+        a, b = rep(32400), rep(63900)
+        ids, recs = self.ids([a, b, DND])
+        at = int(time.time()) + 3600
+        once = dict(REPEAT, startTime=at, endTime=0, period=[])
+        new_ids, _ = self.ids([a, b, once, DND], recs)
+        self.assertEqual(new_ids[:2], ids[:2])
+        self.assertNotIn(new_ids[2], ids)
+        self.assertEqual(new_ids[3], 'dnd')
+
+    def test_type_change_is_a_new_schedule(self):
+        a = rep(32400)
+        ids, recs = self.ids([a])
+        once = dict(REPEAT, startTime=int(time.time()) + 3600, endTime=0, period=[])
+        self.assertNotEqual(self.ids([once], recs)[0], ids)
+
+    def test_garbage_previous_is_ignored(self):
+        ids, _ = self.ids([rep(32400)], [None, {'nope': 1}, 'x'])
+        self.assertEqual(len(ids), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

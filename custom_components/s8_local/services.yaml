@@ -71,6 +71,7 @@ update_schedule:
       selector: {boolean: {}}
 delete_schedule:
   name: Delete schedule
+  description: Delete a cleaning schedule from the robot.
   fields:
     schedule:
       name: Schedule number
@@ -78,6 +79,7 @@ delete_schedule:
       selector: {number: {min: 1, max: 10}}
 set_do_not_disturb:
   name: Set do-not-disturb
+  description: Change the robot's do-not-disturb window or switch it on/off.
   fields:
     start:
       name: Start
@@ -111,6 +113,7 @@ add_zone:
       selector: {object: {}}
 delete_zone:
   name: Delete restricted zone
+  description: Delete a restricted zone or wall from the robot's active map.
   fields:
     zone_id:
       name: Zone id

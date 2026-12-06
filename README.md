@@ -1,38 +1,161 @@
-# 360 S8 local bridge (experimental)
+# 360 S8 local bridge
 
-A local state and map/history store for the 360 Smart S8 robot vacuum, paired with a read-only Home Assistant integration. **Not a standalone cloud replacement yet.** It consumes the local-control stream from a patched [`cn360-proxy`](https://github.com/cavefire/cn360-proxy) and the proxy still relays traffic to 360's cloud. The robot must be routed through that proxy. Nothing here sends movement commands.
+Local control of the 360 Smart S8 robot vacuum from Home Assistant. Two parts:
 
-## Implemented
+- **`bridge/`**: a small Python HTTP service that sits next to a patched [`cn360-proxy`](https://github.com/cavefire/cn360-proxy). It decodes the robot's status and map pushes, keeps maps, history, alerts and events in SQLite, and sends commands to the robot through the proxy's local-control port.
+- **`custom_components/s8_local/`**: a Home Assistant integration (plus the `custom:s8-map-card` Lovelace card) that talks only to the bridge.
 
-- Decode the S8's `20002` raw LZ4 map, named rooms, zones and dock position; render a PNG.
-- Store each seen map ID and revision in SQLite. Save a copy of `state.sqlite3` before experimenting with map edits.
-- **Multi-story maps** (the app's saved-map list). The robot reports the same `mapId` for every saved map; each is identified by its `cleanId` (`<serial>-<unix time the map was created>`). Switching maps in the app sends `infoType 21025 {"cmd":"changeMap","cleanId","downUrl","md5"}`; the robot downloads a gzip map file from 360's object storage, checks the md5, replies `{"code":0}` and starts reporting the new map roughly 100 s later. The app's "in use" label can lag behind the robot.
-  - The proxy (`StoryFiles.py`, in the cn360-proxy patch set) captures every map file the robot downloads, so switching to each saved map once in the app makes it restorable locally.
-  - The bridge lists maps at `/api/stories`, renders each at `/api/stories/{id}.png`, allows renaming via `POST /api/stories/{id}/name`, and restores with `POST /api/stories/{id}/restore`: the same `changeMap` command, but the download URL is served by the proxy from the local copy. Restore requires the robot to be docked and is disabled unless `S8_ENABLE_MAP_RESTORE=true`.
-  - Home Assistant exposes this as `select.<device>_multi_story_map`.
-- Record future cleaning sessions from status transitions. Historical cloud runs are not imported.
-- Track filter, brushes and sensor usage and implement a local reset baseline. This changes **Home Assistant's displayed lifetime only**, not the robot's counter; it does not replace the consumable physically.
-- **Problem alerts.** The bridge watches `errorState` in every status report and `infoType 20003` notices, keeps an alert history (`/api/alerts`), and pushes new ones to Home Assistant over a long-poll (`/api/alerts/wait`, ~instant). It also flags the robot as **lost** when it reports no map and position 0,0 (seen after a mid-clean reboot). HA gets `binary_sensor.<device>_problem`, a persistent notification per alert, and an `s8_local_alert` event (`source`, `code`, `category`, `message`) for automations. Code meanings come from `bridge/error_codes.json`, generated from 360's own app table (`https://smart.360.cn/clean/errorInfo_us.json`, shared across 360 models; categories are ours). Negative codes are faults (confirmed on the S8: `errorState: [-2605]`), positive codes are notices. Unknown codes still alert as "unknown code N".
-- Proxy-side changes needed on top of upstream cn360-proxy are in `proxy-patches/` (S8 push redirect, sync envelope fix, reconnects, local map-file capture/serving, TLS-push passthrough).
-- Read-only HA sensors and map camera. The bridge's HTTP API requires a bearer token when bound beyond loopback.
-- Pure command builders for selected settings and movement, explicitly marked unverified; the API returns 405 for all robot commands. No no-go/room editing or floor switching is enabled.
+The robot must be routed through the proxy (DNS or policy routing). The proxy still relays traffic to 360's cloud, so the 360 app keeps working; this is **not yet a cloud replacement** (see [Limitations](#limitations)).
 
-## Development
+## Features
 
-`python3 -m pip install Pillow` (or the distribution's `python3-pil`), then `cd bridge && python3 -m unittest -v test_s8_local`. Tests use a synthetic map; **do not commit real map captures, credentials, or push keys**.
+Verified on a real S8 unless marked *unverified*.
 
-Run `S8_STATE=/private/path/state.sqlite3 S8_BIND=127.0.0.1 python3 bridge/s8_bridge.py` on the same host as `cn360-proxy`. Endpoints: `/api/status`, `/api/maps`, `/api/maps/current.json`, `/api/maps/current.png`, `/api/maps/{id}/revisions`, `/api/revisions/{revision}.json`, `/api/history`, `/api/materials`. `POST /api/materials/{filter|mainBrush|sideBrush|sensor}/reset` updates only the local baseline.
+- **Vacuum entity**: start, pause/stop, resume, return to dock, live state, battery. A dormant robot is woken by start/dock.
+- **Map**: the robot's LZ4 map, rooms, zones and dock rendered as a camera entity, in the app's orientation; every map id and revision stored.
+- **Interactive map card** (`custom:s8-map-card`): rooms, no-go / mop-only zones, virtual walls, dock and robot; draw, label, delete and undo zones (admins only); zone clean by drawing boxes; room selection.
+- **Restricted zones**: add/delete no-go, mop-only and wall zones (`s8_local.add_zone`, `delete_zone`, `undo_zone_change`). The previous zone list is snapshotted before every write.
+- **Zone clean** (`s8_local.clean_area`): clean inside up to five boxes.
+- **Robot schedules**: one switch per cleaning schedule plus a do-not-disturb switch; `s8_local.add_schedule`, `update_schedule`, `delete_schedule`, `set_do_not_disturb`. Schedules are stored on the robot. Each one keeps a stable id, so deleting one doesn't move another onto its switch.
+- **Multi-story maps**: list, rename and restore saved maps (`select.*_multi_story_map`, `s8_local.rename_map`). The proxy captures each map file the robot downloads; restore serves it locally and needs the robot docked.
+- **Problem alerts**: faults and notices from the robot, mapped to text from 360's own error table (`bridge/error_codes.json`). Appear as `binary_sensor.*_problem`, persistent notifications and an `s8_local_alert` event (`source`, `code`, `category`, `message`) for automations. The robot is also flagged **lost** when it reports no map at position 0,0.
+- **Map safety**: start, zone clean and auto-wake are refused unless the robot is docked or inside a room of its saved map, and HA alerts you when the robot replaces or drops its active map. See [Safety](#safety).
+- **Event log**: mode and map changes, notices, alerts and commands with their source (HA, 360 cloud, robot), kept for 30 days (`/api/events`, `sensor.*_last_event`).
+- **Consumables**: filter, main brush, side brush and sensor remaining %, with reset buttons. Resets only change the bridge's baseline, not the robot's counter.
+- **History**: last-clean sensor, recorded from status transitions while the bridge runs. Older cloud history is not imported.
+- **Settings**: carpet boost switch; auto-wake switch (wake a dormant robot before settings or schedule writes).
+- *Unverified* (hidden unless `S8_ENABLE_UNVERIFIED=true`): room cleaning (`vacuum.clean_area` segments), spot and edge clean, suction level, LED, gentle edges, carpet deep clean and recognition, kitchen last, hallways twice, voice volume.
 
-For HA on another host, bind to the proxy host's LAN IP with `S8_BIND` and supply `S8_TOKEN_FILE` (owner-only random token). Restrict port 8787 at the host firewall to HA's IP. It is plain HTTP on the LAN; do not expose it across untrusted networks or the Internet. Install `custom_components/s8_local` under HA `/config/custom_components/`, then add:
+## Setup
+
+### 1. Proxy
+
+Run `cn360-proxy` with the patches in `proxy-patches/` (S8 push redirect, frame reassembly, TLS push passthrough, local map-file capture and serving), and route the robot's traffic through it. The bridge connects to the proxy's local-control port (4468): it reads the robot's reports from that stream and sends commands over it.
+
+### 2. Bridge
+
+Requires Python 3.11+ and Pillow (`python3 -m pip install pillow`, or the distribution's `python3-pil`).
+
+```sh
+head -c 32 /dev/urandom | base64 > /path/to/private/token && chmod 600 /path/to/private/token
+S8_STATE=/path/to/private/state.sqlite3 \
+S8_STORY_DIR=/path/to/proxy/story-files \
+S8_BIND=<bridge LAN IP> S8_TOKEN_FILE=/path/to/private/token \
+S8_ENABLE_COMMANDS=true \
+python3 bridge/s8_bridge.py
+```
+
+Run it as a service (e.g. systemd) on the proxy host. It is plain HTTP; firewall port 8787 so only Home Assistant can reach it and never expose it to the Internet.
+
+### 3. Home Assistant
+
+Copy `custom_components/s8_local` to `/config/custom_components/` and restart Home Assistant. Then add the integration under **Settings → Devices & services → Add integration → 360 S8 Local** with the bridge's host and token. YAML still works and is imported into a config entry:
 
 ```yaml
 s8_local:
-  host: YOUR_BRIDGE_LAN_IP
+  host: 192.0.2.10          # bridge LAN IP
   token: !secret s8_local_token
 ```
 
-`secrets.yaml` should contain `s8_local_token: <random-token>`; restart Home Assistant after configuration check. This is a development deployment, not an add-on installer. It will eventually be bundled to run inside HAOS after the proxy no longer needs proxy-host.
+The map card's JavaScript is registered automatically; no resource entry is needed.
 
-## Remaining before cloud independence / full parity
+### Configuration (bridge environment variables)
 
-The patched proxy still needs 360's push key, registration and cloud connections. Local map restore has been verified on the S8 in both directions (robot downloads the proxy-served copy, accepts it, and reports the restored map ~100 s later). Cleaning history begins when this bridge is running; old records require an import. Consumable reset currently affects local display only. Movement, room/zone edit, and mop no-go edit need protocol verification with someone physically present. A health-based direct-cloud fallback for proxy-process failure is not implemented.
+| Variable | Default | Meaning |
+|---|---|---|
+| `S8_STATE` | `bridge/state.sqlite3` | SQLite store (maps, history, alerts, events, zone snapshots). Back it up before experimenting. |
+| `S8_BIND` | `127.0.0.1` | Listen address. A bearer token is required when bound beyond loopback. |
+| `S8_PORT` | `8787` | Listen port. |
+| `S8_TOKEN_FILE` | – | File with the bearer token Home Assistant uses (owner-only permissions). |
+| `S8_PROXY` | `127.0.0.1` | Host of the proxy's local-control port. |
+| `S8_STORY_DIR` | – | Directory where the proxy stores captured multi-story map files. |
+| `S8_ENABLE_COMMANDS` | `false` | Allow robot commands (start/pause/dock, schedules, zones, zone clean). Read-only without it. |
+| `S8_ENABLE_UNVERIFIED` | `false` | Also allow commands not yet verified on the S8. |
+| `S8_ENABLE_MAP_RESTORE` | `false` | Allow restoring a saved multi-story map. |
+| `S8_STATUS_POLL` | `120` | Seconds between status polls when the robot is quiet. |
+| `S8_CODE_TABLE` | `bridge/error_codes.json` | Error/notice code table. |
+
+## Example dashboard
+
+Entity ids below assume the default device name (`360 S8 robot vacuum`). If you rename the device in HA, ids stay the same. Schedule switch ids depend on the schedule; pick them from the device page.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: tile
+    entity: vacuum.360_s8_robot_vacuum
+    features:
+      - type: vacuum-commands
+        commands: [start_pause, stop, return_home]
+  - type: custom:s8-map-card
+    title: Robot vacuum
+    max_height: 60vh
+  - type: entities
+    title: Status
+    entities:
+      - sensor.360_s8_robot_vacuum_battery
+      - sensor.360_s8_robot_vacuum_mode
+      - binary_sensor.360_s8_robot_vacuum_problem
+      - binary_sensor.360_s8_robot_vacuum_asleep
+      - sensor.360_s8_robot_vacuum_last_clean
+      - sensor.360_s8_robot_vacuum_last_event
+      - select.360_s8_robot_vacuum_multi_story_map
+  - type: entities
+    title: Schedules
+    entities:
+      - switch.360_s8_robot_vacuum_do_not_disturb_20_00_08_00  # ids come from the name at creation
+      - switch.360_s8_robot_vacuum_schedule_09_00_daily   # one per robot schedule
+      - switch.360_s8_robot_vacuum_auto_wake
+  - type: entities
+    title: Consumables
+    entities:
+      - sensor.360_s8_robot_vacuum_filter_remaining
+      - sensor.360_s8_robot_vacuum_mainbrush_remaining
+      - sensor.360_s8_robot_vacuum_sidebrush_remaining
+      - sensor.360_s8_robot_vacuum_sensor_remaining
+      - button.360_s8_robot_vacuum_reset_filter_counter
+      - button.360_s8_robot_vacuum_reset_main_brush_counter
+      - button.360_s8_robot_vacuum_reset_side_brush_counter
+      - button.360_s8_robot_vacuum_reset_sensors_counter
+```
+
+Example automation for alerts:
+
+```yaml
+trigger:
+  - platform: event
+    event_type: s8_local_alert
+    event_data: {category: stuck}
+action:
+  - action: notify.notify
+    data: {message: "Robot vacuum: {{ trigger.event.data.message }}"}
+```
+
+## Safety
+
+- **Never start the robot where it can't localise** (off its saved map, in an unmapped room, carried somewhere else). The S8 then builds a new map and drops the saved one, along with rooms, zones and schedules that depend on it.
+- The bridge **refuses by default**: start, zone clean and auto-wake only run when the robot is docked or its last position is inside a room of its saved map. The bridge API accepts `force: true` (e.g. `vacuum.send_command` with `command: start`, `params: {force: true}`) to override; use it only when you know the robot is somewhere it can localise. Return to dock is always allowed.
+- Auto-wake (off by default) wakes a dormant robot with start then pause, so it may move briefly.
+- Every zone write is snapshotted first; `s8_local.undo_zone_change` restores the previous list.
+- Commands are off unless `S8_ENABLE_COMMANDS=true`; unverified ones also need `S8_ENABLE_UNVERIFIED=true`.
+
+## Bridge API
+
+All endpoints need `Authorization: Bearer <token>` when bound beyond loopback. Reads: `/api/status`, `/api/maps`, `/api/maps/current.json|png`, `/api/maps/{id}/revisions`, `/api/revisions/{id}.json`, `/api/stories`, `/api/stories/{id}.png`, `/api/rooms`, `/api/zones`, `/api/schedule`, `/api/history`, `/api/materials`, `/api/alerts`, `/api/alerts/wait` (long-poll), `/api/events`, `/api/card`. Writes (POST): `/api/command/{action}`, `/api/setting/{name}`, `/api/schedule/{add|dnd|<index>/update|<index>/delete}`, `/api/zones/...`, `/api/clean_areas`, `/api/stories/{id}/name|restore`, `/api/materials/{name}/reset`.
+
+## Development
+
+```sh
+cd bridge && python3 -m unittest test_s8_zones test_s8_schedule test_s8_local test_s8_bridge
+cd custom_components/s8_local/www && node card_flow_test.js
+```
+
+CI runs both on every push (`.github/workflows/test.yml`). Tests use synthetic data; **never commit real map captures, serial numbers, IPs, tokens or push keys**.
+
+## Limitations
+
+- The proxy still needs 360's push key, registration and cloud connections; a fully local mode is not implemented.
+- Room names and per-room settings are edited in the 360 app (they live in 360's cloud).
+- Consumable resets change only the bridge's baseline.
+- Error-code meanings come from 360's table shared across models, not an S8-specific one.
+- Schedule weekday numbering assumes 0 = Sunday.

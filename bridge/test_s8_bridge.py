@@ -337,6 +337,33 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(b.STATE.dock('SN1-DOCK')['pos'], [-28, 27])
         self.assertGreater(b.STATE.current.get('status_at', 0), 0)
 
+    def test_schedule_ids_survive_deleting_an_earlier_entry(self):
+        rep = lambda t: {'startTime': t, 'endTime': 82800, 'active': True, 'unlock': True, 'period': [0, 1, 2, 3, 4, 5, 6]}
+        dnd = {'startTime': 72000, 'endTime': 28800, 'active': False, 'unlock': True, 'period': []}
+        robot = {'timeZone': -7.0, 'value': [rep(32400), rep(63900), dnd]}
+        orig = b.robot_request
+
+        def fake(info, data, timeout=45, auto_wake=False, wakes=False):
+            if info == '21002': return json.loads(json.dumps(robot))
+            if info == '21001': robot['value'] = data['value']; return {}
+        b.robot_request = fake; b.ENABLE_COMMANDS = True
+        b.STATE.db.execute("DELETE FROM state WHERE key='schedule_ids'"); b.STATE.db.commit()
+        b.STATE.current.pop('schedule_ids', None)
+        try:
+            b.read_schedule()
+            before = [e['id'] for e in b.schedule_view()['entries']]
+            self.assertEqual(before[-1], 'dnd')
+            v = b.change_schedule('update', 1, {'time': '18:00', 'enabled': False})
+            self.assertEqual([e['id'] for e in v['entries']], before)
+            v = b.change_schedule('delete', 0)
+            self.assertEqual([(e['id'], e['index']) for e in v['entries']], [(before[1], 0), ('dnd', 1)])
+            # persisted: a fresh process (empty in-memory cache) keeps the ids
+            b.STATE.current.pop('schedule_ids', None); b.SCHEDULE_CACHE.clear()
+            b.read_schedule()
+            self.assertEqual([e['id'] for e in b.schedule_view()['entries']], [before[1], 'dnd'])
+        finally:
+            b.robot_request = orig; b.ENABLE_COMMANDS = False
+
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path
         t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,

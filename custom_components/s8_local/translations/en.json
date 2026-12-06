@@ -1,0 +1,196 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "360 S8 local bridge",
+        "description": "Connect to the S8 local bridge running next to the patched cn360-proxy.",
+        "data": {
+          "host": "Host",
+          "token": "Token"
+        },
+        "data_description": {
+          "host": "IP address or hostname of the bridge (port 8787).",
+          "token": "Bearer token from the bridge's S8_TOKEN_FILE."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the bridge. Check the host, token and firewall."
+    },
+    "abort": {
+      "already_configured": "This bridge is already configured."
+    }
+  },
+  "services": {
+    "add_schedule": {
+      "name": "Add schedule",
+      "description": "Add a cleaning schedule on the robot. Give time (+ days) for a repeating schedule, or at for a one-off.",
+      "fields": {
+        "time": {
+          "name": "Time",
+          "description": "Start time of a repeating schedule (HH:MM)."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Weekdays for a repeating schedule (sun … sat). Defaults to every day when adding."
+        },
+        "at": {
+          "name": "One-off date/time",
+          "description": "Date and time for a one-off schedule (must be in the future)."
+        },
+        "rooms": {
+          "name": "Room ids",
+          "description": "Rooms to clean. Empty = whole home."
+        },
+        "suction": {
+          "name": "Suction",
+          "description": "Suction level: quiet, auto, strong or max."
+        },
+        "water": {
+          "name": "Mop water (0-3)",
+          "description": "Mop water level, 0 = off."
+        },
+        "passes": {
+          "name": "Passes",
+          "description": "Number of cleaning passes (1 or 2)."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether the schedule is switched on."
+        }
+      }
+    },
+    "update_schedule": {
+      "name": "Update schedule",
+      "description": "Change a robot schedule. schedule is the number shown in Home Assistant (1 = first).",
+      "fields": {
+        "schedule": {
+          "name": "Schedule number",
+          "description": "The schedule's number in Home Assistant (1 = first; see the switch's number attribute)."
+        },
+        "time": {
+          "name": "Time",
+          "description": "Start time of a repeating schedule (HH:MM)."
+        },
+        "days": {
+          "name": "Days",
+          "description": "Weekdays for a repeating schedule (sun … sat). Defaults to every day when adding."
+        },
+        "at": {
+          "name": "One-off date/time",
+          "description": "Date and time for a one-off schedule (must be in the future)."
+        },
+        "rooms": {
+          "name": "Room ids",
+          "description": "Rooms to clean. Empty = whole home."
+        },
+        "suction": {
+          "name": "Suction",
+          "description": "Suction level: quiet, auto, strong or max."
+        },
+        "water": {
+          "name": "Mop water (0-3)",
+          "description": "Mop water level, 0 = off."
+        },
+        "passes": {
+          "name": "Passes",
+          "description": "Number of cleaning passes (1 or 2)."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether the schedule is switched on."
+        }
+      }
+    },
+    "delete_schedule": {
+      "name": "Delete schedule",
+      "description": "Delete a cleaning schedule from the robot.",
+      "fields": {
+        "schedule": {
+          "name": "Schedule number",
+          "description": "The schedule's number in Home Assistant (1 = first; see the switch's number attribute)."
+        }
+      }
+    },
+    "set_do_not_disturb": {
+      "name": "Set do-not-disturb",
+      "description": "Change the robot's do-not-disturb window or switch it on/off.",
+      "fields": {
+        "start": {
+          "name": "Start",
+          "description": "Start of the quiet period (HH:MM)."
+        },
+        "end": {
+          "name": "End",
+          "description": "End of the quiet period (HH:MM)."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Whether do-not-disturb is on."
+        }
+      }
+    },
+    "add_zone": {
+      "name": "Add restricted zone",
+      "description": "Add a no-go zone, mop-only no-go zone, or virtual wall on the robot's active map. Coordinates are millimetres in the robot's map frame (see the Restricted zones sensor for existing zones). The previous zone list is saved for undo.",
+      "fields": {
+        "type": {
+          "name": "Type",
+          "description": "no_go, no_mop or wall."
+        },
+        "rect": {
+          "name": "Rectangle [x1, y1, x2, y2]",
+          "description": "Two opposite corners (no_go / no_mop)."
+        },
+        "points": {
+          "name": "Points",
+          "description": "Wall = two points [[x1, y1], [x2, y2]]; zone = four corners."
+        }
+      }
+    },
+    "delete_zone": {
+      "name": "Delete restricted zone",
+      "description": "Delete a restricted zone or wall from the robot's active map.",
+      "fields": {
+        "zone_id": {
+          "name": "Zone id",
+          "description": "From the Restricted zones sensor's zones attribute."
+        }
+      }
+    },
+    "undo_zone_change": {
+      "name": "Undo zone change",
+      "description": "Restore the zone list from before the last change made from Home Assistant (or a given snapshot).",
+      "fields": {
+        "snapshot": {
+          "name": "Snapshot id",
+          "description": "Snapshot to restore. Leave empty for the most recent one."
+        }
+      }
+    },
+    "rename_map": {
+      "name": "Rename saved map",
+      "description": "Name a saved (multi-story) map in Home Assistant. Names are kept by the local bridge; they do not sync with the 360 app.",
+      "fields": {
+        "map": {
+          "name": "Map",
+          "description": "Current name or id of the map. Leave empty for the map in use."
+        },
+        "name": {
+          "name": "New name",
+          "description": "The new name."
+        }
+      }
+    },
+    "clean_area": {
+      "name": "Zone clean",
+      "description": "Clean only inside up to five boxes on the robot's active map (the app's \"zone cleaning\"). Each box is [x1, y1, x2, y2] in robot millimetres; easiest drawn with the map card's \"Clean area\" mode. Starts the robot.",
+      "fields": {
+        "rects": {
+          "name": "Boxes",
+          "description": "List of [x1, y1, x2, y2] boxes in robot millimetres (up to five)."
+        }
+      }
+    }
+  }
+}

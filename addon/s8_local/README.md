@@ -3,6 +3,7 @@
 Runs the patched [cn360-proxy](https://github.com/cavefire/cn360-proxy) (pinned commit,
 patches and proxy addons from `proxy-patches/`) and the S8 bridge inside Home Assistant OS.
 Pair it with the `s8_local` integration (HACS or `custom_components/`).
+After setup: add the ready-made **360 S8 robot vacuum** dashboard (Settings → Dashboards → Add dashboard → Community dashboards) and import the [automation blueprints](https://github.com/drwahl/360-Smart-Robot-Hassio#blueprints).
 
 ## Network
 

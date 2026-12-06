@@ -30,14 +30,7 @@ Project: <https://github.com/drwahl/360-Smart-Robot-Hassio>
    Then reset the router's connection states for the robot, or power-cycle the robot.
 5. **Confirm in the log** that the robot arrives: `/list/get`, the robot's push login, and
    status updates. The 360 app keeps working.
-6. **Add the dashboard**: *Settings → Dashboards → Add dashboard → Community dashboards →
-   360 S8 robot vacuum* (Home Assistant 2026.5+). It is generated from the robot's entities
-   (status, map, schedules, consumables, history); ⋮ → *Edit dashboard* → **Take control**
-   to customise it. Older Home Assistant: paste
-   [docs/dashboard.yaml](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/docs/dashboard.yaml)
-   into a new dashboard's raw configuration editor and replace the placeholder entity ids.
-   Ready-made automations (problem, consumables, clean when away, robot offline, clean
-   finished) are in the README's *Blueprints* section.
+6. Continue with **Next steps after setup** below (dashboard and automations).
 
 Defaults: robot commands are **on** (start, pause, resume, dock, schedules, zones,
 settings) and map restore is on, but only commands verified on a real S8 are exposed;
@@ -49,6 +42,27 @@ Assistant through discovery. To add the integration by hand instead (*Add integr
 360 S8 Local*): host `127.0.0.1`, port `bridge_port`, token = your `bridge_token` (set
 one if you need to type it). Home Assistant Core runs on the host network like this
 add-on, so `127.0.0.1` reaches the bridge.
+
+## Next steps after setup
+
+1. **Add the dashboard.** *Settings → Dashboards → Add dashboard → Community dashboards →
+   360 S8 robot vacuum* (Home Assistant 2026.5+). It is built from your robot's entities:
+   status and controls, problem / not-connected banners, the interactive map, schedules,
+   settings, consumables with reset buttons and history. To customise it: open it, ⋮ →
+   *Edit dashboard* → **Take control**. YAML: `strategy: {type: custom:s8-local}`.
+   Older Home Assistant: paste
+   [dashboard.yaml](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/docs/dashboard.yaml)
+   into a new dashboard's raw configuration editor and replace the placeholder entity ids.
+   Details: [README → Dashboard](https://github.com/drwahl/360-Smart-Robot-Hassio#dashboard).
+2. **Import the automation blueprints** (click a badge, then create an automation from it
+   under *Settings → Automations & scenes → Blueprints*):
+   - [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fnotify_problem.yaml) **Notify on a robot problem** ([source](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/notify_problem.yaml))
+   - [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fconsumable_low.yaml) **Consumable running low** ([source](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/consumable_low.yaml))
+   - [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fclean_when_away.yaml) **Clean when everyone leaves** ([source](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/clean_when_away.yaml))
+   - [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Frobot_disconnected.yaml) **Robot disconnected from the local proxy** ([source](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/robot_disconnected.yaml))
+   - [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fcleaning_finished.yaml) **Cleaning finished** ([source](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/cleaning_finished.yaml))
+
+   Details: [README → Blueprints](https://github.com/drwahl/360-Smart-Robot-Hassio#blueprints).
 
 ## Routing
 

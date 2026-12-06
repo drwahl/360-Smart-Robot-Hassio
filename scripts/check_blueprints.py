@@ -6,7 +6,9 @@ Every blueprints/automation/s8_local/*.yaml:
   - domain is automation and source_url is this repo's blob URL for that exact file;
   - every !input reference names a declared input, every declared input is used;
   - entity selectors for the robot filter on `integration: s8_local`;
-  - the README has a My Home Assistant import badge for it.
+  - README.md and the add-on's DOCS.md (in-HA Documentation tab, so absolute links only) each
+    have a My Home Assistant import badge for it, so a new blueprint can't go undocumented;
+  - every *.yaml anywhere under blueprints/ is in blueprints/automation/s8_local/ (checked above).
 
 Full Home Assistant validation (blueprint schema, selectors, triggers/conditions/actions after
 input substitution): scripts/validate_blueprints_ha.py with a Python that has `homeassistant`.
@@ -22,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BP_DIR = os.path.join(ROOT, 'blueprints', 'automation', 's8_local')
 BLOB = 'https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/'
 IMPORT = 'https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url='
+DOCS = ('README.md', 'addon/s8_local/DOCS.md')  # dev DOCS.md is a synced copy
 
 
 class Input(str):
@@ -43,7 +46,7 @@ def refs(node):
         for v in node: yield from refs(v)
 
 
-def check_file(path, readme):
+def check_file(path, docs):
     errors = []
     name = os.path.basename(path)
     with open(path, encoding='utf-8') as f:
@@ -68,17 +71,24 @@ def check_file(path, readme):
                 errors.append(f'{name}: input {key} entity selector lacks integration: s8_local')
     for k in ('triggers', 'actions'):
         if not data.get(k): errors.append(f'{name}: no {k}')
-    if readme is not None and IMPORT + urllib.parse.quote(BLOB + name, safe='') not in readme:
-        errors.append(f'{name}: README import badge missing')
+    badge = IMPORT + urllib.parse.quote(BLOB + name, safe='')
+    for doc, text in docs.items():
+        if badge not in text: errors.append(f'{name}: {doc} has no import badge ({badge})')
     return errors
 
 
 def main():
     files = sorted(glob.glob(os.path.join(BP_DIR, '*.yaml')))
-    with open(os.path.join(ROOT, 'README.md'), encoding='utf-8') as f:
-        readme = f.read()
+    docs = {}
+    for doc in DOCS:
+        with open(os.path.join(ROOT, doc), encoding='utf-8') as f:
+            docs[doc] = f.read()
     errors = [] if files else ['no blueprints found']
-    for p in files: errors += check_file(p, readme)
+    every = sorted(glob.glob(os.path.join(ROOT, 'blueprints', '**', '*.y*ml'), recursive=True))
+    for p in every:
+        if os.path.dirname(p) != BP_DIR or not p.endswith('.yaml'):
+            errors.append(f'{os.path.relpath(p, ROOT)}: blueprints belong in blueprints/automation/s8_local/*.yaml')
+    for p in files: errors += check_file(p, docs)
     for e in errors: print('ERROR', e)
     if errors: sys.exit(1)
     print(f'blueprints OK ({len(files)})')

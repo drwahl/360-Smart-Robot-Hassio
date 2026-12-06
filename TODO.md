@@ -41,6 +41,7 @@ Status as of 2026-12-06. Items are roughly in priority order within each section
 - [x] Example dashboard in the README; translations / `strings.json`.
 - [ ] Dashboard strategy `custom:s8-local` (Community dashboards, HA 2026.5+) + static `docs/dashboard.yaml`. Code done and node-tested (entity discovery by unique_id, multi-device, unverified entities only when available); live-test pending: create it from *Add dashboard*, check non-admin user (display-registry fallback), *Take control*.
 - [ ] Automation blueprints (`blueprints/automation/s8_local/`: problem, consumable low, clean when away, robot disconnected, cleaning finished). Validated with HA's blueprint + automation schema in CI; live-test pending (import badges, one real trigger each). Bin/maintenance-after-N-cleans needs a clean-count sensor first.
+- [x] Discoverability: dashboard + blueprints in the README intro/features, add-on DOCS *Next steps after setup* (absolute links/badges), add-on store README, discovery confirm text, OPERATIONS cutover step 9; `scripts/check_blueprints.py` fails if a blueprint lacks a README.md or DOCS.md import badge.
 - [x] Device name is HA's own (user-editable); `s8_local.rename_map` names saved maps and is covered by tests.
 - [ ] Consumable reset on the robot itself (see Cloud independence); today the buttons only reset HA's baseline.
 - [ ] Integration icon / brand (deferred).

@@ -69,7 +69,10 @@ Design and findings: [`docs/CLOUD_INDEPENDENCE.md`](docs/CLOUD_INDEPENDENCE.md).
 
 ## Packaging / release
 
-- [ ] **Home Assistant add-on** (`addon/s8_local/`, `repository.yaml`): builds locally (amd64). Untested under the HA Supervisor and on aarch64. Then move the pfSense policy route from the current proxy host to the HA host.
+- [x] **Home Assistant add-on**: dev add-on running on HAOS (aarch64) since 2026-12-06; router policy route moved to the HA host; old proxy host stopped as fallback.
+- [ ] Add-on: `OSError: [Errno 24] Too many open files` from mitmproxy's accept loop for ~5 min after first start (thousands of log lines/min); gone after a restart. Find the cause (connection loop? low fd limit?) and raise `ulimit -n` in run.sh.
+- [ ] Add-on: `could not enable ip_forward` (needed only for the DHCP-gateway routing method); check on HAOS.
+- [ ] First stable release (`scripts/release.sh 0.4.0 --push`) after the dev add-on has run for a few days; move the integration to HACS.
 - [x] HACS metadata (`hacs.json`, manifest documentation/issue_tracker/codeowners); UI config flow exists.
 - [x] Patch set: `scripts/apply-proxy-patches.sh` builds a patched cn360-proxy at the pinned commit; `s8_addons.py` loads any `proxy-patches/` addon not already wired in `HttpHandler.py`. Upstreaming to cavefire/cn360-proxy still open.
 - [x] CI runs `./run_tests.sh`, validates add-on metadata and checks the patch applies (workflow hasn't run on GitHub yet).

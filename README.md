@@ -33,7 +33,7 @@ Verified on a real S8 unless marked *unverified*.
 
 ### 1. Proxy
 
-Run `cn360-proxy` with the patches in `proxy-patches/` (S8 push redirect, frame reassembly, TLS push passthrough, local map-file capture and serving), and route the robot's traffic through it. The bridge connects to the proxy's local-control port (4468): it reads the robot's reports from that stream and sends commands over it.
+Run `cn360-proxy` with the patches in `proxy-patches/` (S8 push redirect, frame reassembly, TLS push passthrough, local map-file capture and serving, plain-push steering: `S8_FORCE_PLAIN_PUSH=true` by default gives the robot only port-80 push endpoints from `/list/get` and relays non-TLS push traffic on :443 locally), and route the robot's traffic through it. The bridge connects to the proxy's local-control port (4468): it reads the robot's reports from that stream and sends commands over it.
 
 ### 2. Bridge
 

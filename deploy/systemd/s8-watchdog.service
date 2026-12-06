@@ -1,0 +1,9 @@
+[Unit]
+Description=S8 proxy watchdog (health check, restart, optional fail-open)
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/s8-watchdog
+ExecStart=/opt/s8/deploy/s8-watchdog.sh

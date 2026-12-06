@@ -20,7 +20,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         data = json.dumps(Handler.body).encode() if self.path == '/api/health' else b''
         self.send_response(200 if data else 404); self.end_headers(); self.wfile.write(data)
-    def log_message(self, *a): pass
+    def log_message(self, format, *args): pass
 
 
 class HealthTests(unittest.TestCase):

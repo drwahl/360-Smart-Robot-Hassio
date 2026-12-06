@@ -1,63 +1,87 @@
 rules:
   # Bronze
-  action-setup: todo
+  action-setup:
+    status: done
+    comment: "Actions registered once in async_setup (services.py); they raise ServiceValidationError when the targeted (or only) entry is missing or not loaded."
   appropriate-polling:
     status: done
-    comment: Status every 15 s (alerts are pushed by long-poll); schedules every 5 min.
+    comment: "Status every 15 s (alerts are pushed by long-poll); schedules every 5 min."
   brands:
     status: done
-    comment: Bundled in brand/ (custom integration).
-  common-modules: todo
-  config-flow-test-coverage: todo
+    comment: "Bundled in brand/ (custom integration)."
+  common-modules:
+    status: done
+    comment: "coordinator.py (S8Coordinator, ScheduleCoordinator) and entity.py (S8Entity base)."
+  config-flow-test-coverage:
+    status: done
+    comment: "tests/test_config_flow.py covers config_flow.py 100% (user, errors, hassio + confirm, takeover, import abort, reauth)."
   config-flow:
     status: done
-    comment: User step uses data_description; host/port/token in data, auto_wake in options.
+    comment: "User step uses data_description; host/port/token in data, auto_wake in options."
   dependency-transparency:
     status: exempt
-    comment: No external requirements (manifest requirements is empty); talks HTTP to the local bridge with HA's aiohttp session.
+    comment: "No external requirements (manifest requirements is empty); talks HTTP to the local bridge with HA's aiohttp session."
   docs-actions:
     status: done
-    comment: README Features lists every s8_local.* action; services.yaml/strings.json describe fields.
+    comment: "README Features lists every s8_local.* action; services.yaml/strings.json describe fields."
   docs-high-level-description: done
   docs-installation-instructions: done
   docs-removal-instructions: todo
   docs-triggers:
     status: exempt
-    comment: The integration provides no device triggers.
+    comment: "The integration provides no device triggers."
   docs-conditions:
     status: exempt
-    comment: The integration provides no device conditions.
+    comment: "The integration provides no device conditions."
   entity-event-setup:
     status: done
-    comment: Entities subscribe through CoordinatorEntity; schedule listener removed via entry.async_on_unload.
+    comment: "Entities subscribe through CoordinatorEntity; schedule listener removed via entry.async_on_unload."
   entity-unique-id: done
   has-entity-name: done
-  runtime-data: todo
+  runtime-data:
+    status: done
+    comment: "entry.runtime_data = S8Data(coordinator, schedule), typed S8ConfigEntry."
   test-before-configure: done
-  test-before-setup: todo
+  test-before-setup:
+    status: done
+    comment: "Status probe before setup: ConfigEntryNotReady on connection/5xx errors, ConfigEntryAuthFailed on 401/403; then async_config_entry_first_refresh."
   unique-config-entry: done
 
   # Silver
-  action-exceptions: todo
-  config-entry-unloading: todo
+  action-exceptions:
+    status: done
+    comment: "Bad input / unknown targets raise ServiceValidationError; bridge refusals and connection errors raise HomeAssistantError (actions and entity actions)."
+  config-entry-unloading:
+    status: done
+    comment: "async_unload_entry unloads platforms; alert listener is an entry background task and listeners use entry.async_on_unload."
   docs-configuration-parameters: todo
   docs-installation-parameters: todo
-  entity-unavailable: todo
+  entity-unavailable:
+    status: done
+    comment: "CoordinatorEntity availability (camera too); vacuum also unavailable while the robot is not connected to the bridge."
   integration-owner: done
-  log-when-unavailable: todo
-  parallel-updates: todo
-  reauthentication-flow: todo
-  test-coverage: todo
+  log-when-unavailable:
+    status: done
+    comment: "Coordinator logs bridge loss/recovery once each; robot link loss/recovery logged once each way at info."
+  parallel-updates:
+    status: done
+    comment: "0 for sensor/binary_sensor (read-only, coordinator), 1 for platforms with actions."
+  reauthentication-flow:
+    status: done
+    comment: "reauth_confirm asks for the bridge token, verifies it and reloads; triggered by 401/403 at setup or while polling."
+  test-coverage:
+    status: done
+    comment: "tests/ (pytest-homeassistant-custom-component): 99% of custom_components/s8_local; CI job `integration`."
 
   # Gold
   devices: todo
   diagnostics: todo
   discovery-update-info:
     status: done
-    comment: Supervisor (hassio) discovery updates host/port/token of the existing entry and reloads it.
+    comment: "Supervisor (hassio) discovery updates host/port/token of the existing entry and reloads it."
   discovery:
     status: done
-    comment: Discovered from the 360 S8 Local add-on via Supervisor discovery.
+    comment: "Discovered from the 360 S8 Local add-on via Supervisor discovery."
   docs-data-update: todo
   docs-examples: todo
   docs-known-limitations: todo
@@ -67,7 +91,7 @@ rules:
   docs-use-cases: todo
   dynamic-devices:
     status: exempt
-    comment: One static device (the robot) per config entry; no devices appear later.
+    comment: "One static device (the robot) per config entry; no devices appear later."
   entity-category: todo
   entity-device-class: todo
   entity-disabled-by-default: todo
@@ -78,13 +102,13 @@ rules:
   repair-issues: todo
   stale-devices:
     status: exempt
-    comment: One static device (the robot) per config entry; it is removed with the entry.
+    comment: "One static device (the robot) per config entry; it is removed with the entry."
 
   # Platinum
   async-dependency:
     status: exempt
-    comment: No external dependencies; all I/O is async aiohttp via HA's shared session.
+    comment: "No external dependencies; all I/O is async aiohttp via HA's shared session."
   inject-websession:
     status: done
-    comment: Uses async_get_clientsession(hass) for every bridge request.
+    comment: "Uses async_get_clientsession(hass) for every bridge request."
   strict-typing: todo

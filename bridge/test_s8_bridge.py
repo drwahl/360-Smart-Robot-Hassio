@@ -517,6 +517,56 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
         finally:
             b.robot_request = orig; b.ENABLE_COMMANDS = False
 
+    def test_schedule_write_dormant_flag(self):
+        """S8_SCHEDULE_WRITE_DORMANT: try 21001 without waking; fall back to the gated write."""
+        rep = lambda t: {'startTime': t, 'endTime': 82800, 'active': True, 'unlock': True, 'period': [0, 1, 2, 3, 4, 5, 6]}
+        robot = {'timeZone': -7.0, 'value': [rep(32400)]}
+        ADD10 = {'time': '10:00', 'days': ['mon']}; ADD11 = {'time': '11:00', 'days': ['tue']}
+        calls = []
+        behaviour = {'dormant_write': 'ok'}  # ok | timeout | ignored
+        orig = b.robot_request
+
+        def fake(info, data, timeout=45, auto_wake=False, wakes=False):
+            calls.append((info, 'nogate' if wakes else ('wake' if auto_wake else 'gate')))
+            if info == '21002': return json.loads(json.dumps(robot))
+            if info == '21001':
+                if wakes:  # the dormant attempt
+                    if behaviour['dormant_write'] == 'timeout': raise TimeoutError('no answer')
+                    if behaviour['dormant_write'] == 'ignored': return {}
+                elif b.robot_asleep() and not auto_wake:
+                    raise b.RobotAsleep(b.ASLEEP_MESSAGE)
+                robot['value'] = data['value']; return {}
+        b.robot_request = fake; b.ENABLE_COMMANDS = True
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+        old = b.SCHEDULE_WRITE_DORMANT
+        try:
+            # flag off (default): straight to the gated write -> fails fast without auto-wake
+            b.SCHEDULE_WRITE_DORMANT = False
+            self.assertFalse(old)
+            with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.change_schedule('add', body=ADD10)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'gate')])
+            # flag on, robot accepts while dormant: no wake
+            b.SCHEDULE_WRITE_DORMANT = True; calls.clear()
+            v = b.change_schedule('add', body=ADD10)
+            self.assertEqual(len(v['entries']), 2)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'nogate')])
+            # flag on, robot times out: falls back to the auto-wake write
+            behaviour['dormant_write'] = 'timeout'; calls.clear()
+            v = b.change_schedule('add', body=ADD11, auto_wake=True)
+            self.assertEqual(len(v['entries']), 3)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'nogate'), ('21001', 'wake')])
+            # flag on, robot acks but ignores it, no auto-wake: falls back and fails fast
+            behaviour['dormant_write'] = 'ignored'; calls.clear()
+            with self.assertRaisesRegex(b.RobotAsleep, 'asleep'): b.change_schedule('delete', 0)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'nogate'), ('21001', 'gate')])
+            # awake robot: the flag changes nothing
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]}); calls.clear()
+            b.change_schedule('delete', 0)
+            self.assertEqual([c for c in calls if c[0] == '21001'], [('21001', 'gate')])
+        finally:
+            b.robot_request = orig; b.ENABLE_COMMANDS = False; b.SCHEDULE_WRITE_DORMANT = old
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
     def test_path_poller_lifecycle_and_storage(self):
         """Poll while cleaning, persist the run (downsampled) when it ends, expose it to the card."""
         b.STATE.current['link'] = {'robot_connected': True}

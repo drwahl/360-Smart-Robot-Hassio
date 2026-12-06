@@ -390,9 +390,35 @@ def schedule_ids(value):
     return ids
 
 
+def _schedule_write(current, value, auto_wake):
+    """Send the 21001 write. With S8_SCHEDULE_WRITE_DORMANT and a dormant robot, first try it
+    without waking (reads work while dormant; writes are untested): accept it if the robot acks
+    and a re-read shows the new list; otherwise fall back to the normal gate (auto-wake or fail)."""
+    import s8_schedule as ss
+    payload = ss.write_payload(current, value)
+    if SCHEDULE_WRITE_DORMANT and robot_asleep():
+        try:
+            robot_request('21001', payload, timeout=SCHEDULE_DORMANT_TIMEOUT, wakes=True)  # no gate
+            after = read_schedule()
+            # took effect: exactly as sent, or (if the robot normalises entries) changed with the
+            # expected entry count
+            if after['value'] == value or (after['value'] != current.get('value')
+                                           and len(after['value']) == len(value)):
+                STATE.log_event('command', 'schedule written while dormant', source='ha')
+                return after
+            why = 'robot acked but the schedule did not change'
+        except (TimeoutError, ValueError, RobotAsleep) as e:
+            why = str(e)
+        log.warning('schedule write while dormant failed (%s); falling back to auto-wake', why)
+        STATE.log_event('command', f'dormant schedule write failed: {why}', source='ha')
+    robot_request('21001', payload, auto_wake=auto_wake)
+    return read_schedule()
+
+
 def change_schedule(op, index=None, body=None, auto_wake=False):
     """Read-modify-write the robot's full schedule list, then read it back to confirm.
-    Reads work while dormant; the 21001 write is untested while dormant, so it is gated."""
+    Reads work while dormant; the 21001 write is untested while dormant, so it is gated
+    (see S8_SCHEDULE_WRITE_DORMANT)."""
     import s8_schedule as ss
     if not ENABLE_COMMANDS: raise PermissionError('robot commands disabled (set S8_ENABLE_COMMANDS=true)')
     with SCHEDULE_WRITE_LOCK:
@@ -400,8 +426,7 @@ def change_schedule(op, index=None, body=None, auto_wake=False):
         value = ss.apply(current, op, index, body)
         log.warning('schedule %s index=%s body=%s', op, index, body)
         STATE.log_event('command', f'schedule {op}' + (f' #{index}' if index is not None else ''), source='ha', detail=body)
-        robot_request('21001', ss.write_payload(current, value), auto_wake=auto_wake)
-        after = read_schedule()
+        after = _schedule_write(current, value, auto_wake)
         if len(after['value']) != len(value):
             raise ValueError('robot schedule did not change as expected; re-read shows '
                              f"{len(after['value'])} entries")
@@ -409,6 +434,10 @@ def change_schedule(op, index=None, body=None, auto_wake=False):
 
 
 SCHEDULE_WRITE_LOCK = threading.Lock()
+# Opt-in: try schedule writes (21001) on a dormant robot without waking it first, falling back to
+# auto-wake (or the asleep error) if it doesn't take. Off until live-tested.
+SCHEDULE_WRITE_DORMANT = os.environ.get('S8_SCHEDULE_WRITE_DORMANT', '').lower() == 'true'
+SCHEDULE_DORMANT_TIMEOUT = 15
 
 
 # ---- no-go zones / mop-only zones / virtual walls ------------------------------

@@ -81,6 +81,7 @@ The map card's JavaScript is registered automatically; no resource entry is need
 | `S8_AUTO_RESTORE_PINNED` | `false` | Restore the pinned home map automatically (once docked) after the robot replaces or loses its map. |
 | `S8_ROOMS_LOCAL` | `false` | Serve room names / per-room settings to the robot from the bridge (experimental, needs `S8_ENABLE_UNVERIFIED`). |
 | `S8_WAKE_METHOD` | `start_pause` | How auto-wake wakes a dormant robot: `start_pause` (start, pause as soon as the start is acked) or `dock_stop` (return-to-dock, stop on its ack; *unverified*). |
+| `S8_SCHEDULE_WRITE_DORMANT` | `false` | Try schedule writes on a dormant robot without waking it; fall back to auto-wake (or the asleep error) if it doesn't take (*unverified*). |
 
 ## Example dashboard
 

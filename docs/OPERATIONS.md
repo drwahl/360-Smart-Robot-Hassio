@@ -152,3 +152,44 @@ rm -i <bridge-dir>/state.sqlite3.pre-*
 
 The `.pre-*` copies inside the image (`/root/python/*.pre-*`) disappear on the next
 `docker compose build`, since they are copied from `<proxy-dir>/python`.
+
+## Cut over from a standalone proxy host
+
+Moves the robot from a standalone proxy host (the setup above) to the Home Assistant
+add-on. Router steps (pfSense and others) are in [ROUTING.md](ROUTING.md); this section
+only covers the order and the checks. Placeholders: `<robot IP>`, `<HA host>`,
+`<old proxy host>`, `<proxy-dir>`.
+
+1. **Install the dev add-on with commands off.** Add the repository, install
+   *360 S8 Local (dev)*, keep `enable_commands`/`enable_unverified` off and
+   `manage_iptables` off. Use the same feature flags as the old host
+   (`area_setting_mode`, `force_plain_push`, `cloud_mode`, ...). Start it.
+2. **Check ports on the HA host** (*Terminal & SSH* add-on, or the add-on log): the proxy
+   on `proxy_port` (8080), the push port `robot_port` (80), local control 4468 and the
+   bridge on 8787 must be listening and not taken by another add-on:
+   `ss -ltnp | grep -E ':(80|8080|4468|8787) '`. Fix conflicts before continuing.
+3. **Carry over state (optional).** Copy the old host's `pushkey.txt`, mitmproxy CA
+   (`~/.mitmproxy`) and the bridge's `state.sqlite3` into the add-on's `/data`
+   (`/data/proxy/`, `/data/mitmproxy/`, `/data/bridge/`) with the add-on stopped. Without
+   the CA, the robot must trust the add-on's new CA (see upstream cn360-proxy).
+4. **Enable the redirect.** Set `robot_ip: <robot IP>` and `manage_iptables: true`, restart
+   the add-on. The log must show `iptables redirect for <robot IP> -> :8080`. Nothing
+   changes for the robot yet: the router still sends it to `<old proxy host>`.
+5. **Switch the router.** Change the policy route's gateway from `<old proxy host>` to
+   `<HA host>` and reset the robot's states ([ROUTING.md](ROUTING.md), "Moving from
+   another proxy host").
+6. **Stop the old proxy, keep it installed** as a fallback:
+   `cd <proxy-dir> && docker compose stop` and `systemctl disable --now s8-watchdog.timer`
+   (and the old bridge `systemctl stop s8-local`). Don't remove anything yet.
+7. **Verify.** Add-on log: `/list/get`, the robot's push login; the bridge's
+   `/api/health` reports `proxy_stream: true` and `robot_connected: true` after the robot
+   reconnects (power-cycle it if needed); the 360 app still works. Point the integration
+   at `127.0.0.1` (or keep the old address only if the bridge stays on the old host).
+8. Only after a few days without problems: enable commands on the add-on, switch from the
+   dev to the stable add-on if desired, and decommission the old host.
+
+Rollback (any step): set the router's gateway back to `<old proxy host>`, reset the
+robot's states, start the old proxy (`docker compose start`, watchdog timer, bridge),
+and stop the add-on (its iptables rules are removed when it stops). If the router can't
+be changed quickly, setting the rule's gateway to `default` makes the robot talk to 360
+directly.

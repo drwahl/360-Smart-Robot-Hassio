@@ -29,6 +29,7 @@ COPY proxy-patches/ /tmp/s8/proxy-patches/
 COPY scripts/apply-proxy-patches.sh scripts/s8_addons.py /tmp/s8/scripts/
 COPY addon/s8_local/run.sh /run.sh
 COPY addon/s8_local/s8-iptables.sh /s8-iptables.sh
+COPY addon/s8_local/s8-lib.sh /s8-lib.sh
 
 RUN set -eu; \
     /tmp/s8/scripts/apply-proxy-patches.sh /opt/cn360-proxy; \

@@ -21,20 +21,20 @@ configuration:
     name: Bridge listen address
     description: >-
       Address the S8 bridge API listens on. 127.0.0.1 is enough for the integration on this
-      host. Any other address requires a bridge token.
+      host (Home Assistant uses the host network). The bridge always requires a token.
   bridge_port:
     name: Bridge port
-    description: Port of the S8 bridge API (default 8787; the integration expects 8787).
+    description: Port of the S8 bridge API (default 8787; sent to the integration by discovery).
   bridge_token:
     name: Bridge token
     description: >-
-      Bearer token for the bridge API. Required when the bridge listens beyond loopback;
-      enter the same value in the integration.
+      Bearer token for the bridge API. Leave empty to have the add-on generate one (kept
+      across restarts); the integration receives it automatically through discovery.
   enable_commands:
     name: Enable robot commands
     description: >-
-      Allow start, dock, zone/room cleaning and settings writes. Off = read-only (status,
-      maps, history). Turn on only after the add-on is receiving the robot's data.
+      Allow start, pause, dock, schedules, zone cleaning and settings writes (on by default;
+      only commands verified on a real S8 are exposed). Off = read-only (status, maps, history).
   enable_unverified:
     name: Enable unverified commands
     description: >-
@@ -42,7 +42,9 @@ configuration:
       while you watch the robot.
   enable_map_restore:
     name: Enable map restore
-    description: Allow restoring a saved multi-floor map to the robot (writes the robot's map).
+    description: >-
+      Allow restoring a saved multi-floor map to the robot (writes the robot's map; only on
+      request, on by default).
   auto_restore_pinned:
     name: Auto-restore pinned map
     description: Automatically restore the pinned home map when the robot loses it.
@@ -85,10 +87,13 @@ configuration:
     description: >-
       Install the iptables rules that send the robot's TCP 80/443 (to non-LAN destinations)
       to the proxy port, plus forwarding/NAT for the robot. Removed when the add-on stops.
-      Needs the robot IP. Your router must still route the robot to this host.
+      On by default; does nothing (with a warning in the log) until robot_ip is set. Your
+      router must still route the robot to this host.
   robot_ip:
     name: Robot IP
-    description: The robot's LAN address (give it a DHCP reservation). Required for the iptables redirect.
+    description: >-
+      The robot's LAN IPv4 address (give it a DHCP reservation). Required for the iptables
+      redirect.
   interface:
     name: Network interface
     description: >-

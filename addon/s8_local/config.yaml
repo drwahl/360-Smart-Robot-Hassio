@@ -16,6 +16,10 @@ init: false
 # The robot's traffic is policy-routed to the HA host; the proxy listens on the host.
 host_network: true
 # NET_ADMIN only for the optional iptables redirect (manage_iptables).
+# Announce the bridge (host, port, token) to Home Assistant so the integration is set up
+# with one click. /discovery is allowed for add-ons without hassio_api.
+discovery:
+  - s8_local
 privileged:
   - NET_ADMIN
 # /share only for the one-time import of a standalone install (/share/s8_local_import).
@@ -41,9 +45,9 @@ options:
   bridge_bind: 127.0.0.1
   bridge_port: 8787
   bridge_token: ""
-  enable_commands: false
+  enable_commands: true
   enable_unverified: false
-  enable_map_restore: false
+  enable_map_restore: true
   auto_restore_pinned: false
   rooms_local: false
   area_setting_mode: local
@@ -53,7 +57,7 @@ options:
   cloud_mode: "off"
   wake_method: start_pause
   schedule_write_dormant: false
-  manage_iptables: false
+  manage_iptables: true
   robot_ip: ""
   interface: ""
   lan_subnet: ""
@@ -79,7 +83,7 @@ schema:
   wake_method: list(start_pause|dock_stop)
   schedule_write_dormant: bool
   manage_iptables: bool
-  robot_ip: str?
+  robot_ip: match(^$|^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$)?
   interface: str?
   lan_subnet: str?
   log_level: list(debug|info|warning|error)

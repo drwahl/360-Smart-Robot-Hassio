@@ -4,6 +4,7 @@
 - every YAML file parses; options == schema keys in both add-ons;
 - translations/en.yaml has a name and description for every schema option and nothing else;
 - add-on image names, slugs and dev stage are as expected;
+- discovery lists s8_local; robot_ip schema accepts empty or IPv4 only;
 - stable add-on version == custom_components/s8_local/manifest.json version.
 """
 import json
@@ -50,6 +51,13 @@ for addon, image in (('s8_local', 'ghcr.io/drwahl/{arch}-addon-s8_local'),
               f'{d}: translation for {k} needs name and description')
     check(set(t.get('network', {})) <= set(c.get('ports', {})), f'{d}: network translations vs ports')
     check(os.path.exists(os.path.join(ROOT, d, 'DOCS.md')), f'{d}: DOCS.md missing')
+    check('s8_local' in c.get('discovery', []), f'{d}: discovery must list s8_local')
+    m = re.fullmatch(r'match\((.*)\)\??', str(c['schema'].get('robot_ip', '')))
+    check(m is not None, f'{d}: robot_ip must be a match() schema')
+    if m:
+        for v, ok in (('', True), ('192.0.2.67', True), ('192.0.2.256', False), ('192.0.2', False),
+                      ('robot', False)):
+            check(bool(re.match(m.group(1), v)) == ok, f'{d}: robot_ip schema on {v!r}')
 
 stable = load('addon/s8_local/config.yaml')
 dev = load('addon/s8_local_dev/config.yaml')

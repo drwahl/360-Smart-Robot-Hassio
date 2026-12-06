@@ -3,17 +3,20 @@
 # Start the patched cn360-proxy (mitmproxy) and the S8 bridge. Persistent state in /data.
 set -euo pipefail
 
-DATA=/data
+# Paths are overridable only for tests (test_run_sh.sh).
+DATA="${S8_DATA_DIR:-/data}"
+LIB="${S8_LIB_DIR:-}"
+ROOT_HOME="${S8_ROOT_HOME:-/root}"
 mkdir -p "$DATA/proxy" "$DATA/proxy/logs" "$DATA/proxy/stories" "$DATA/mitmproxy" "$DATA/bridge"
 chmod 700 "$DATA"
 
 # mitmproxy CA (the robot must trust it) and proxy files live in /data so they survive updates.
-if [ ! -L /root/.mitmproxy ]; then rm -rf /root/.mitmproxy; ln -s "$DATA/mitmproxy" /root/.mitmproxy; fi
+if [ ! -L "$ROOT_HOME/.mitmproxy" ]; then rm -rf "$ROOT_HOME/.mitmproxy"; ln -s "$DATA/mitmproxy" "$ROOT_HOME/.mitmproxy"; fi
 
 # ---- one-time import from a standalone proxy/bridge (docs/OPERATIONS.md) -----
 # Put the old files in /share/s8_local_import/ (state.sqlite3, stories/, mitmproxy/,
 # pushkey.txt, product_id.txt); they are copied once, before anything starts.
-IMPORT=/share/s8_local_import
+IMPORT="${S8_IMPORT_DIR:-/share/s8_local_import}"
 if [ -d "$IMPORT" ] && [ ! -e "$DATA/.imported" ]; then
   bashio::log.info "Importing state from ${IMPORT}"
   if [ -f "$IMPORT/state.sqlite3" ]; then cp -f "$IMPORT/state.sqlite3" "$DATA/bridge/state.sqlite3"; fi
@@ -37,17 +40,18 @@ BRIDGE_BIND="$(bashio::config 'bridge_bind')"
 LEVEL="$(bashio::config 'log_level' | tr '[:lower:]' '[:upper:]')"
 
 # ---- bridge token ----------------------------------------------------------
+# The bridge always runs with a token: bridge_token if set, otherwise a random one generated
+# once and kept in /data/bridge/token. The integration gets it via Supervisor discovery.
+# shellcheck source=s8-lib.sh disable=SC1091
+. "$LIB/s8-lib.sh"
 TOKEN_FILE="$DATA/bridge/token"
-if bashio::config.has_value 'bridge_token'; then
-  printf '%s' "$(bashio::config 'bridge_token')" > "$TOKEN_FILE"
-  chmod 600 "$TOKEN_FILE"
-  export S8_TOKEN_FILE="$TOKEN_FILE" S8_BRIDGE_TOKEN_FILE="$TOKEN_FILE"
-else
-  rm -f "$TOKEN_FILE"
-  case "$BRIDGE_BIND" in 127.0.0.1|::1) ;;
-    *) bashio::exit.nok "bridge_token is required when bridge_bind is not loopback" ;; esac
-  bashio::log.info "No bridge_token: bridge accepts loopback clients only (any token works in the integration)."
-fi
+CONFIGURED_TOKEN=""
+if bashio::config.has_value 'bridge_token'; then CONFIGURED_TOKEN="$(bashio::config 'bridge_token')"; fi
+s8_ensure_token "$TOKEN_FILE" "$CONFIGURED_TOKEN" || bashio::exit.nok "could not create the bridge token"
+unset CONFIGURED_TOKEN
+export S8_TOKEN_FILE="$TOKEN_FILE" S8_BRIDGE_TOKEN_FILE="$TOKEN_FILE"
+if bashio::config.has_value 'bridge_token'; then bashio::log.info "Bridge token: from bridge_token option"
+else bashio::log.info "Bridge token: generated (kept in /data/bridge/token, sent to Home Assistant by discovery)"; fi
 
 # ---- optional iptables redirect of the robot's HTTP(S) to mitmproxy ---------
 # Rules (see /s8-iptables.sh, docs/ROUTING.md): REDIRECT robot TCP 80/443 to non-LAN
@@ -59,22 +63,29 @@ cleanup() {
   if [ -n "${BRIDGE_PID:-}" ]; then kill "$BRIDGE_PID" 2>/dev/null || true; fi
   if [ "$IPTABLES_UP" = true ]; then
     IPTABLES_UP=false
-    if /s8-iptables.sh down; then bashio::log.info "iptables redirect removed"; fi
+    if "$LIB/s8-iptables.sh" down; then bashio::log.info "iptables redirect removed"; fi
   fi
 }
 trap 'cleanup; exit 0' TERM INT
 trap cleanup EXIT
 
 if bashio::config.true 'manage_iptables'; then
-  ROBOT_IP="$(bashio::config 'robot_ip')"
-  [ -n "$ROBOT_IP" ] || bashio::exit.nok "manage_iptables needs robot_ip"
-  INTF=""; LAN_NET=""
-  bashio::config.has_value 'interface' && INTF="$(bashio::config 'interface')"
-  bashio::config.has_value 'lan_subnet' && LAN_NET="$(bashio::config 'lan_subnet')"
-  ROBOT_IP="$ROBOT_IP" PROXY_PORT="$PROXY_PORT" INTF="$INTF" LAN_NET="$LAN_NET" \
-    /s8-iptables.sh up || bashio::exit.nok "could not install iptables rules"
-  IPTABLES_UP=true
-  bashio::log.info "iptables redirect for ${ROBOT_IP} -> :${PROXY_PORT}"
+  ROBOT_IP=""
+  bashio::config.has_value 'robot_ip' && ROBOT_IP="$(bashio::config 'robot_ip')"
+  if [ -z "$ROBOT_IP" ]; then
+    bashio::log.warning "manage_iptables is on but robot_ip is empty: no redirect installed."
+    bashio::log.warning "Set robot_ip to enable the redirect; see the add-on Documentation."
+  elif ! s8_valid_ipv4 "$ROBOT_IP"; then
+    bashio::log.warning "robot_ip '${ROBOT_IP}' is not an IPv4 address: no redirect installed; see the add-on Documentation."
+  else
+    INTF=""; LAN_NET=""
+    bashio::config.has_value 'interface' && INTF="$(bashio::config 'interface')"
+    bashio::config.has_value 'lan_subnet' && LAN_NET="$(bashio::config 'lan_subnet')"
+    ROBOT_IP="$ROBOT_IP" PROXY_PORT="$PROXY_PORT" INTF="$INTF" LAN_NET="$LAN_NET" \
+      "$LIB/s8-iptables.sh" up || bashio::exit.nok "could not install iptables rules"
+    IPTABLES_UP=true
+    bashio::log.info "iptables redirect for ${ROBOT_IP} -> :${PROXY_PORT}"
+  fi
 fi
 
 # ---- proxy ---------------------------------------------------------------
@@ -101,7 +112,7 @@ bashio::log.info "Starting cn360-proxy on :${PROXY_PORT} (robot push ${LOCAL_PRO
 mitmdump --mode transparent --listen-port "$PROXY_PORT" \
   --scripts /opt/cn360-proxy/python/mitm.py \
   --scripts /opt/cn360-proxy/python/s8_addons.py \
-  --set confdir=/root/.mitmproxy --quiet &
+  --set confdir="$ROOT_HOME/.mitmproxy" --quiet &
 PROXY_PID=$!
 
 # ---- bridge --------------------------------------------------------------
@@ -120,10 +131,33 @@ export S8_PATH_POLL="$(bashio::config 'path_poll')"
 export S8_WAKE_METHOD="$(bashio::config 'wake_method')"
 export S8_SCHEDULE_WRITE_DORMANT="$(b schedule_write_dormant)"
 
-cd /opt/s8-bridge
+cd "${S8_BRIDGE_DIR:-/opt/s8-bridge}"
 bashio::log.info "Starting S8 bridge on ${BRIDGE_BIND}:${BRIDGE_PORT}"
 python3 s8_bridge.py &
 BRIDGE_PID=$!
+
+# ---- Supervisor discovery: lets Home Assistant offer the integration with host/port/token
+# filled in. HA Core runs with host networking (like this add-on), so loopback reaches the
+# bridge. Failures only log a warning; the integration can still be added by hand.
+publish_discovery() {
+  local host payload
+  host="$(s8_discovery_host "$BRIDGE_BIND")"
+  for _ in $(seq 1 30); do
+    kill -0 "$BRIDGE_PID" 2>/dev/null || return 1
+    if curl -fsS -o /dev/null -m 3 -H "Authorization: Bearer $(cat "$TOKEN_FILE")" \
+        "http://${host}:${BRIDGE_PORT}/api/status" 2>/dev/null; then
+      payload="$(s8_discovery_payload "$host" "$BRIDGE_PORT" "$TOKEN_FILE")"
+      if bashio::discovery "s8_local" "$payload" >/dev/null; then
+        bashio::log.info "Sent Home Assistant discovery (bridge ${host}:${BRIDGE_PORT})"
+        return 0
+      fi
+      break
+    fi
+    sleep 1
+  done
+  bashio::log.warning "Could not send Home Assistant discovery; add the integration manually (see Documentation)"
+}
+publish_discovery || true
 
 # Exit (and let the supervisor restart us) when either process dies; the EXIT trap stops
 # the other one and removes the iptables rules.

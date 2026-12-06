@@ -14,6 +14,7 @@ cd "$(dirname "$0")"
   done )
 python3 -m py_compile custom_components/s8_local/*.py
 bash addon/s8_local/test_s8_iptables.sh
+bash addon/s8_local/test_run_sh.sh
 python3 scripts/sync_dev_addon.py --check
 bash scripts/test_release.sh
 if python3 -c 'import yaml' 2>/dev/null; then python3 scripts/check_metadata.py

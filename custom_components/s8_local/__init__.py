@@ -83,6 +83,8 @@ class S8Coordinator(DataUpdateCoordinator):
 
 async def async_setup(hass,config):
     if DOMAIN in config:
+        _LOGGER.warning('The `s8_local:` block in configuration.yaml is deprecated and ignored '
+                        'once the integration is set up in the UI (add-on discovery); remove it.')
         hass.async_create_task(hass.config_entries.flow.async_init(
             DOMAIN,context={'source':SOURCE_IMPORT},data=dict(config[DOMAIN])))
     return True

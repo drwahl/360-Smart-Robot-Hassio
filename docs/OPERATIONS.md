@@ -187,8 +187,10 @@ only covers the order and the checks. Placeholders: `<robot IP>`, `<HA host>`,
    (and the old bridge `systemctl stop s8-local`). Don't remove anything yet.
 7. **Verify.** Add-on log: `/list/get`, the robot's push login; the bridge's
    `/api/health` reports `proxy_stream: true` and `robot_connected: true` after the robot
-   reconnects (power-cycle it if needed); the 360 app still works. Point the integration
-   at `127.0.0.1` (or keep the old address only if the bridge stays on the old host).
+   reconnects (power-cycle it if needed); the 360 app still works. The add-on's discovery
+   takes over the existing integration entry and points it at `127.0.0.1`. **Remove any
+   `s8_local:` block from `configuration.yaml`** (and its `!secret`): it still points at the
+   old host and is ignored once the discovered entry exists.
 8. Only after a few days without problems: enable commands on the add-on, switch from the
    dev to the stable add-on if desired, and decommission the old host.
 9. **Dashboard and automations.** Add the generated dashboard (*Settings → Dashboards → Add

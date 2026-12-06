@@ -27,6 +27,10 @@ class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return True
 
     async def async_step_import(self, user_input):
+        """Legacy `s8_local:` YAML. Never adds a second entry for the same robot: once any
+        entry exists (e.g. the add-on's discovered one), the YAML block is ignored."""
+        if self._async_current_entries(include_ignore=False):
+            return self.async_abort(reason='already_configured')
         host = user_input[CONF_HOST]
         await self.async_set_unique_id(host)
         self._abort_if_unique_id_configured()

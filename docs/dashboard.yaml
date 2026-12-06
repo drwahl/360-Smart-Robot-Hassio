@@ -1,0 +1,264 @@
+# 360 S8 Local: example dashboard (static copy of what the `custom:s8-local` dashboard strategy
+# generates). Use it on Home Assistant older than 2026.5, or as a starting point for your own.
+#
+# 1. Settings -> Dashboards -> Add dashboard -> "New dashboard from scratch", open it,
+#    Edit dashboard -> Raw configuration editor, paste this file.
+# 2. Replace the placeholder ids (vacuum.my_robot, sensor.my_robot_*, ...) with your robot's
+#    entity ids (Settings -> Devices and services -> 360 S8 Local -> device). With the default
+#    device name they start with 360_s8_robot_vacuum, e.g. vacuum.360_s8_robot_vacuum.
+# 3. Schedule switches: list one entry per robot schedule (ids come from the schedule name).
+# 4. "My robot" is the display name; change it as you like.
+# On HA 2026.5+ prefer the dashboard strategy (README -> Dashboard): it finds the entities itself.
+title: My robot
+views:
+- title: My robot
+  path: robot
+  icon: mdi:robot-vacuum
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: My robot
+      icon: mdi:robot-vacuum
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: binary_sensor.my_robot_problem
+        state: 'on'
+      card:
+        type: markdown
+        content: |-
+          ### ⚠️ My robot needs attention
+          **{{ states('sensor.my_robot_error_state') }}** — last event: {{ states('sensor.my_robot_last_event') }}
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: sensor.my_robot_robot_connected
+        state_not: 'True'
+      card:
+        type: markdown
+        content: |-
+          ### 📡 Robot not connected to the local proxy
+          Check the *360 S8 Local* add-on log and the router policy route.
+    - type: tile
+      entity: vacuum.my_robot
+      name: My robot
+      vertical: false
+      grid_options:
+        columns: 12
+      features:
+      - type: vacuum-commands
+        commands:
+        - start_pause
+        - stop
+        - return_home
+      features_position: bottom
+    - type: tile
+      entity: sensor.my_robot_battery
+      name: Battery
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.my_robot_mode
+      name: Mode
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.my_robot_last_event
+      name: Last event
+      grid_options:
+        columns: 12
+    - type: tile
+      entity: sensor.my_robot_last_clean
+      name: Last clean
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.my_robot_current_clean_area
+      name: Area (m²)
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.my_robot_current_clean_time
+      name: Clean time
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: binary_sensor.my_robot_asleep
+      name: Asleep
+      grid_options:
+        columns: 6
+  - type: grid
+    column_span: 2
+    cards:
+    - type: heading
+      heading: Map
+      icon: mdi:map
+    - type: custom:s8-map-card
+      title: ''
+      max_height: 70vh
+      grid_options:
+        columns: full
+    - type: tile
+      entity: select.my_robot_multi_story_map
+      name: Floor / map
+      grid_options:
+        columns: 6
+      features:
+      - type: select-options
+    - type: tile
+      entity: sensor.my_robot_restricted_zones
+      name: Restricted zones
+      grid_options:
+        columns: 6
+  - type: grid
+    cards:
+    - type: heading
+      heading: Schedule
+      icon: mdi:calendar-clock
+    - type: entities
+      state_color: true
+      entities:
+      - entity: switch.my_robot_schedule_09_00_daily
+      - entity: switch.my_robot_do_not_disturb_20_00_08_00
+    - type: heading
+      heading: Settings
+      icon: mdi:cog
+    - type: entities
+      state_color: true
+      entities:
+      - entity: switch.my_robot_carpet_boost
+        name: Carpet boost
+      - entity: switch.my_robot_auto_wake
+        name: Auto-wake (may move the robot)
+  - type: grid
+    cards:
+    - type: heading
+      heading: Maintenance
+      icon: mdi:wrench
+    - type: gauge
+      entity: sensor.my_robot_filter_remaining
+      name: Filter
+      min: 0
+      max: 100
+      unit: '%'
+      needle: true
+      severity:
+        green: 30
+        yellow: 10
+        red: 0
+      grid_options:
+        columns: 6
+    - type: gauge
+      entity: sensor.my_robot_mainbrush_remaining
+      name: Main brush
+      min: 0
+      max: 100
+      unit: '%'
+      needle: true
+      severity:
+        green: 30
+        yellow: 10
+        red: 0
+      grid_options:
+        columns: 6
+    - type: gauge
+      entity: sensor.my_robot_sidebrush_remaining
+      name: Side brush
+      min: 0
+      max: 100
+      unit: '%'
+      needle: true
+      severity:
+        green: 30
+        yellow: 10
+        red: 0
+      grid_options:
+        columns: 6
+    - type: gauge
+      entity: sensor.my_robot_sensor_remaining
+      name: Sensors
+      min: 0
+      max: 100
+      unit: '%'
+      needle: true
+      severity:
+        green: 30
+        yellow: 10
+        red: 0
+      grid_options:
+        columns: 6
+    - type: entities
+      title: After replacing a part
+      entities:
+      - entity: button.my_robot_reset_filter_counter
+        name: Filter
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.my_robot_reset_filter_counter
+          confirmation:
+            text: Reset the filter counter? Only do this after replacing it.
+      - entity: button.my_robot_reset_main_brush_counter
+        name: Main brush
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.my_robot_reset_main_brush_counter
+          confirmation:
+            text: Reset the main brush counter? Only do this after replacing it.
+      - entity: button.my_robot_reset_side_brush_counter
+        name: Side brush
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.my_robot_reset_side_brush_counter
+          confirmation:
+            text: Reset the side brush counter? Only do this after replacing it.
+      - entity: button.my_robot_reset_sensors_counter
+        name: Sensors
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.my_robot_reset_sensors_counter
+          confirmation:
+            text: Reset the sensors counter? Only do this after replacing it.
+  - type: grid
+    column_span: 2
+    cards:
+    - type: heading
+      heading: History
+      icon: mdi:history
+    - type: history-graph
+      title: Last 24 h
+      hours_to_show: 24
+      entities:
+      - entity: sensor.my_robot_battery
+        name: Battery
+      - entity: vacuum.my_robot
+        name: State
+      - entity: sensor.my_robot_mode
+        name: Mode
+    - type: logbook
+      title: Events (3 days)
+      hours_to_show: 72
+      target:
+        entity_id:
+        - vacuum.my_robot
+        - sensor.my_robot_last_event
+        - binary_sensor.my_robot_problem
+        - sensor.my_robot_last_clean
+- title: Map
+  path: map
+  icon: mdi:map
+  type: panel
+  cards:
+  - type: custom:s8-map-card
+    title: My robot
+    max_height: 90vh

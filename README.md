@@ -83,51 +83,51 @@ The map card's JavaScript is registered automatically; no resource entry is need
 | `S8_WAKE_METHOD` | `start_pause` | How auto-wake wakes a dormant robot: `start_pause` (start, pause as soon as the start is acked) or `dock_stop` (return-to-dock, stop on its ack; *unverified*). |
 | `S8_SCHEDULE_WRITE_DORMANT` | `false` | Try schedule writes on a dormant robot without waking it; fall back to auto-wake (or the asleep error) if it doesn't take (*unverified*). |
 
-## Example dashboard
+## Dashboard
 
-Entity ids below assume the default device name (`360 S8 robot vacuum`). If you rename the device in HA, ids stay the same. Schedule switch ids depend on the schedule; pick them from the device page.
+The integration ships a **dashboard strategy** that builds a complete robot dashboard from whatever entities your robot has: status tile with start/pause/dock, battery, mode, last event, last clean, area and time, problem and *not connected* banners, the interactive map with the floor select and restricted zones, one switch per robot schedule plus do-not-disturb, carpet boost and auto-wake, consumable gauges with confirmation-guarded reset buttons, a 24 h history graph and a 3-day logbook, plus a full-screen *Map* view. Entities are found through the entity registry (by unique id), so renamed devices and entities keep working. Unverified features (spot/edge clean, find, restart, voice volume, LED and the other unverified settings) appear only while they are available (`S8_ENABLE_UNVERIFIED=true`).
 
-```yaml
-type: vertical-stack
-cards:
-  - type: tile
-    entity: vacuum.360_s8_robot_vacuum
-    features:
-      - type: vacuum-commands
-        commands: [start_pause, stop, return_home]
-  - type: custom:s8-map-card
-    title: Robot vacuum
-    max_height: 60vh
-  - type: entities
-    title: Status
-    entities:
-      - sensor.360_s8_robot_vacuum_battery
-      - sensor.360_s8_robot_vacuum_mode
-      - binary_sensor.360_s8_robot_vacuum_problem
-      - binary_sensor.360_s8_robot_vacuum_asleep
-      - sensor.360_s8_robot_vacuum_last_clean
-      - sensor.360_s8_robot_vacuum_last_event
-      - select.360_s8_robot_vacuum_multi_story_map
-  - type: entities
-    title: Schedules
-    entities:
-      - switch.360_s8_robot_vacuum_do_not_disturb_20_00_08_00  # ids come from the name at creation
-      - switch.360_s8_robot_vacuum_schedule_09_00_daily   # one per robot schedule
-      - switch.360_s8_robot_vacuum_auto_wake
-  - type: entities
-    title: Consumables
-    entities:
-      - sensor.360_s8_robot_vacuum_filter_remaining
-      - sensor.360_s8_robot_vacuum_mainbrush_remaining
-      - sensor.360_s8_robot_vacuum_sidebrush_remaining
-      - sensor.360_s8_robot_vacuum_sensor_remaining
-      - button.360_s8_robot_vacuum_reset_filter_counter
-      - button.360_s8_robot_vacuum_reset_main_brush_counter
-      - button.360_s8_robot_vacuum_reset_side_brush_counter
-      - button.360_s8_robot_vacuum_reset_sensors_counter
-```
+- **Home Assistant 2026.5+**: *Settings → Dashboards → Add dashboard → Community dashboards → 360 S8 robot vacuum*. The script is loaded automatically with the integration (no resource to add).
+- **YAML** (any version with dashboard strategies; raw configuration editor or a YAML dashboard):
 
-Example automation for alerts:
+  ```yaml
+  strategy:
+    type: custom:s8-local
+    # device_id: 0123456789abcdef   # optional; default: the first 360 S8 device
+  ```
+
+- **Customise**: open the dashboard, ⋮ → *Edit dashboard* → **Take control**. That copies the generated layout into a normal, editable dashboard (it no longer updates when entities change).
+- **Older Home Assistant / hand-made dashboards**: [`docs/dashboard.yaml`](docs/dashboard.yaml) is the same layout as a static example. Replace the placeholder ids (`vacuum.my_robot`, `sensor.my_robot_*`, ...) with yours from the device page and paste it into the raw configuration editor.
+
+The map card alone: `type: custom:s8-map-card` (`title`, `max_height` optional).
+
+## Blueprints
+
+Automation blueprints in [`blueprints/automation/s8_local/`](blueprints/automation/s8_local/); the entity inputs only offer this integration's entities. Import with the badge, then *Settings → Automations & scenes → Blueprints*. Notification inputs are actions, so any notifier works; use `{{ message }}` and `{{ title }}` in their data.
+
+- **Notify on a robot problem**: error state + last event; optional persistent notification.
+
+  [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fnotify_problem.yaml)
+
+- **Consumable running low**: filter / brushes / sensors below a threshold (default 10 %), at most once a day, naming the part.
+
+  [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fconsumable_low.yaml)
+
+- **Clean when everyone leaves**: `zone.home` empty or chosen people away; only when docked with enough battery, in a time window / weekdays, optionally once a day (Last clean sensor).
+
+  [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fclean_when_away.yaml)
+
+- **Robot disconnected from the local proxy**: *Robot connected* not `True` for N minutes; points at the add-on log and router routing.
+
+  [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Frobot_disconnected.yaml)
+
+- **Cleaning finished**: back on the dock after cleaning/returning, with area and time of the run.
+
+  [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fcleaning_finished.yaml)
+
+A *bin / maintenance after N cleans* reminder is not included: the integration has no per-clean counter sensor yet (the bridge's history only feeds *Last clean*).
+
+Example automation for raw alert events:
 
 ```yaml
 trigger:

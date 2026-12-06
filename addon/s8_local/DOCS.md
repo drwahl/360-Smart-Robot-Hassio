@@ -30,6 +30,14 @@ Project: <https://github.com/drwahl/360-Smart-Robot-Hassio>
    Then reset the router's connection states for the robot, or power-cycle the robot.
 5. **Confirm in the log** that the robot arrives: `/list/get`, the robot's push login, and
    status updates. The 360 app keeps working.
+6. **Add the dashboard**: *Settings → Dashboards → Add dashboard → Community dashboards →
+   360 S8 robot vacuum* (Home Assistant 2026.5+). It is generated from the robot's entities
+   (status, map, schedules, consumables, history); ⋮ → *Edit dashboard* → **Take control**
+   to customise it. Older Home Assistant: paste
+   [docs/dashboard.yaml](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/docs/dashboard.yaml)
+   into a new dashboard's raw configuration editor and replace the placeholder entity ids.
+   Ready-made automations (problem, consumables, clean when away, robot offline, clean
+   finished) are in the README's *Blueprints* section.
 
 Defaults: robot commands are **on** (start, pause, resume, dock, schedules, zones,
 settings) and map restore is on, but only commands verified on a real S8 are exposed;

@@ -985,6 +985,7 @@ def socket_reader():
         try:
             with socket.create_connection((os.environ.get('S8_PROXY','127.0.0.1'),4468),5) as sock:
                 sock.settimeout(60); log.info('proxy control stream connected')
+                STATE.current['proxy_stream'] = True
                 buffer = b''
                 while True:
                     try:
@@ -1000,6 +1001,7 @@ def socket_reader():
                         ingest(json.loads(buffer[4:4+n])); buffer=buffer[4+n:]
         except (OSError, ValueError, json.JSONDecodeError) as e:
             log.warning('proxy stream lost: %s', e)
+            STATE.current['proxy_stream'] = False
             STATE.current['link'] = {'robot_connected':False,'cloud_connected':False}
         time.sleep(5)
 
@@ -1020,6 +1022,10 @@ class API(BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(body)
 
     def do_GET(self):
+        # Liveness for watchdogs: no auth, no LOCK, booleans only.
+        if urlsplit(self.path).path == '/api/health':
+            return self.reply(200,{'ok':True,'proxy_stream':bool(STATE.current.get('proxy_stream')),
+                                   'robot_connected':bool(STATE.current.get('link',{}).get('robot_connected'))})
         # Long-poll must not hold LOCK (it would block ingest and other requests).
         if urlsplit(self.path).path == '/api/schedule':
             if not self.auth(): return self.reply(401,{'error':'unauthorized'})

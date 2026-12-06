@@ -1,0 +1,18 @@
+# Run cn360-proxy with mitmdump (no in-memory flow store, no web UI) instead of mitmweb.
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#                  -f /opt/s8/deploy/docker-compose.health.yml \
+#                  -f /opt/s8/deploy/docker-compose.mitmdump.yml up -d
+# No image rebuild needed: the script is bind-mounted and replaces the CMD.
+# To go back to mitmweb (debugging), drop this file from the -f list and `up -d` again.
+services:
+  mitmproxy:
+    volumes:
+      - /opt/s8/deploy/start-mitmdump.sh:/root/start-mitmdump.sh:ro
+    command: ["/bin/bash", "/root/start-mitmdump.sh"]
+    environment:
+      - MITM_TERMLOG=warn
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

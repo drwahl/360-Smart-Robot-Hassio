@@ -1,0 +1,21 @@
+# Health-check override for cn360-proxy. Use next to the upstream docker-compose.yml and
+# your own override:
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#                  -f /opt/s8/deploy/docker-compose.health.yml up -d
+# The check only reads /proc/net/tcp (network_mode: host, so it sees the host's sockets);
+# it never connects to the robot port (80) or the control port (4468).
+# Docker only *marks* the container unhealthy; s8-watchdog.timer does the restart
+# (restart: unless-stopped covers a crashed mitmproxy process).
+services:
+  mitmproxy:
+    restart: unless-stopped
+    volumes:
+      - /opt/s8/deploy/s8_health.py:/usr/local/bin/s8_health.py:ro
+    environment:
+      - S8_HEALTH_PORTS=8080 80 4468   # mitmproxy, ROBOT_PORT, LOCAL_CONTROL_PORT
+    healthcheck:
+      test: ["CMD", "python3", "/usr/local/bin/s8_health.py", "--proxy-only", "-q"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

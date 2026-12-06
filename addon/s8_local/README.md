@@ -53,10 +53,15 @@ host `127.0.0.1` (or the HA host IP), token = `bridge_token` (any value if unset
 
 ## Building locally
 
-The image clones this repository at `S8_LOCAL_REF` (`build.yaml`). To build from a working
-tree instead, export it into `src/`:
+The Dockerfile is built with the **repository root** as context, so the image contains
+exactly the checked-out tree (no clone at build time; only the pinned upstream cn360-proxy
+is fetched). From the repo root:
 
 ```
-git archive --format=tar --prefix=src/ HEAD | tar -x -C addon/s8_local
-docker build -t s8-local-addon addon/s8_local
+docker buildx build --platform linux/amd64 -f addon/s8_local/Dockerfile \
+  --build-arg BUILD_FROM=ghcr.io/home-assistant/amd64-base-debian:bookworm \
+  -t s8-local-addon:local --load .
 ```
+
+Released images are built by CI (`.github/workflows/build.yml`) and pulled by the
+Supervisor; see the main README's *Development workflow*.

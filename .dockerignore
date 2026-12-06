@@ -1,0 +1,10 @@
+# Build context for addon/s8_local/Dockerfile is the repo root; send only what it COPYs.
+*
+!bridge/
+!proxy-patches/
+!scripts/apply-proxy-patches.sh
+!scripts/s8_addons.py
+!addon/s8_local/run.sh
+**/__pycache__
+**/*.pyc
+**/*.sqlite3*

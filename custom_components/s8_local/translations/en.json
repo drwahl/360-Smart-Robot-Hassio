@@ -3,22 +3,29 @@
     "step": {
       "user": {
         "title": "360 S8 local bridge",
-        "description": "Connect to the S8 local bridge running next to the patched cn360-proxy.",
+        "description": "Connect to the S8 local bridge. With the 360 S8 Local add-on you normally don't need this: the add-on is discovered automatically (host 127.0.0.1, port 8787, token from the add-on's /data/bridge/token or its bridge_token option).",
         "data": {
           "host": "Host",
+          "port": "Port",
           "token": "Token"
         },
         "data_description": {
-          "host": "IP address or hostname of the bridge (port 8787).",
-          "token": "Bearer token from the bridge's S8_TOKEN_FILE."
+          "host": "IP address or hostname of the bridge (127.0.0.1 for the add-on).",
+          "port": "Bridge port (add-on option bridge_port, default 8787).",
+          "token": "Bearer token: the add-on's bridge_token, or the bridge's S8_TOKEN_FILE."
         }
+      },
+      "hassio_confirm": {
+        "title": "360 S8 Local add-on",
+        "description": "Set up the 360 S8 robot vacuum provided by the {addon} add-on?"
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to the bridge. Check the host, token and firewall."
+      "cannot_connect": "Failed to connect to the bridge. Check the host, port, token and firewall."
     },
     "abort": {
-      "already_configured": "This bridge is already configured."
+      "already_configured": "This bridge is already configured.",
+      "invalid_discovery_info": "The add-on sent incomplete discovery information (host/token missing). Restart the add-on."
     }
   },
   "services": {

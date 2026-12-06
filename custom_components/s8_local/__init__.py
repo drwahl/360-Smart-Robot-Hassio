@@ -14,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from datetime import timedelta
 from .story_list import find_map
 from .rules import wants_auto_wake
+from .setup_helpers import base_url, entry_port
 
 DOMAIN = 's8_local'
 CONF_TOKEN = 'token'
@@ -34,9 +35,9 @@ CONFIG_SCHEMA = vol.Schema({
 _LOGGER=logging.getLogger(__name__)
 
 class S8Coordinator(DataUpdateCoordinator):
-    def __init__(self,hass,host,token,auto_wake=False):
+    def __init__(self,hass,host,token,auto_wake=False,port=None):
         super().__init__(hass,_LOGGER,name='360 S8 local',update_interval=timedelta(seconds=15))
-        self.base=f'http://{host}:8787'
+        self.base=base_url(host,port)
         self.headers={'Authorization':'Bearer '+token}
         self.auto_wake=auto_wake
     async def get(self,path,as_bytes=False,timeout=10):
@@ -88,7 +89,8 @@ async def async_setup(hass,config):
 
 async def async_setup_entry(hass,entry):
     coordinator=S8Coordinator(hass,entry.data[CONF_HOST],entry.data[CONF_TOKEN],
-                              auto_wake=entry.options.get(CONF_AUTO_WAKE,False))
+                              auto_wake=entry.options.get(CONF_AUTO_WAKE,False),
+                              port=entry_port(entry.data))
     await coordinator.async_config_entry_first_refresh()
     hass.data.setdefault(DOMAIN,{})[entry.entry_id]=coordinator
     from .schedule import ScheduleCoordinator

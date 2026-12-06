@@ -1,31 +1,92 @@
-"""YAML-imported config flow for an authenticated local bridge."""
+"""Config flow: Supervisor discovery from the 360 S8 Local add-on, manual setup, YAML import."""
+import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_HOST
+from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-import aiohttp
-from . import DOMAIN,CONF_TOKEN
 
-class S8ConfigFlow(config_entries.ConfigFlow,domain=DOMAIN):
-    VERSION=1
-    async def async_step_import(self,user_input):
-        host=user_input[CONF_HOST]
+from . import DOMAIN, CONF_TOKEN
+from .setup_helpers import ADDON_UNIQUE_ID, DEFAULT_PORT, base_url, discovery_data, matching_entry
+
+
+class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    VERSION = 1
+
+    _discovered = None
+    _addon_name = '360 S8 Local'
+
+    async def _can_connect(self, host, port, token):
+        try:
+            session = async_get_clientsession(self.hass)
+            async with session.get(base_url(host, port) + '/api/status',
+                                   headers={'Authorization': 'Bearer ' + token},
+                                   timeout=aiohttp.ClientTimeout(total=5)) as response:
+                response.raise_for_status()
+        except (aiohttp.ClientError, TimeoutError):
+            return False
+        return True
+
+    async def async_step_import(self, user_input):
+        host = user_input[CONF_HOST]
         await self.async_set_unique_id(host)
         self._abort_if_unique_id_configured()
-        return self.async_create_entry(title=f'360 S8 ({host})',data=user_input)
-    async def async_step_user(self,user_input=None):
-        errors={}
+        return self.async_create_entry(title=f'360 S8 ({host})', data=user_input)
+
+    async def async_step_user(self, user_input=None):
+        errors = {}
         if user_input:
-            host=user_input[CONF_HOST];token=user_input[CONF_TOKEN]
-            try:
-                session=async_get_clientsession(self.hass)
-                async with session.get(f'http://{host}:8787/api/status',
-                    headers={'Authorization':'Bearer '+token},timeout=aiohttp.ClientTimeout(total=5)) as response:
-                    response.raise_for_status()
-            except (aiohttp.ClientError,TimeoutError): errors['base']='cannot_connect'
+            host = user_input[CONF_HOST].strip()
+            port = int(user_input.get(CONF_PORT) or DEFAULT_PORT)
+            token = user_input[CONF_TOKEN]
+            if not await self._can_connect(host, port, token):
+                errors['base'] = 'cannot_connect'
             else:
-                await self.async_set_unique_id(host)
+                await self.async_set_unique_id(host if port == DEFAULT_PORT else f'{host}:{port}')
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title=f'360 S8 ({host})',data=user_input)
-        return self.async_show_form(step_id='user',data_schema=vol.Schema({
-            vol.Required(CONF_HOST):str,vol.Required(CONF_TOKEN):str}),errors=errors)
+                return self.async_create_entry(
+                    title=f'360 S8 ({host})',
+                    data={CONF_HOST: host, CONF_PORT: port, CONF_TOKEN: token})
+        user_input = user_input or {}
+        return self.async_show_form(step_id='user', data_schema=vol.Schema({
+            vol.Required(CONF_HOST, default=user_input.get(CONF_HOST, '127.0.0.1')): str,
+            vol.Required(CONF_PORT, default=user_input.get(CONF_PORT, DEFAULT_PORT)):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+            vol.Required(CONF_TOKEN): str}), errors=errors)
+
+    async def async_step_hassio(self, discovery_info):
+        """The 360 S8 Local add-on announced its bridge (host, port, token)."""
+        try:
+            data = discovery_data(discovery_info.config)
+        except (ValueError, TypeError):
+            return self.async_abort(reason='invalid_discovery_info')
+        self._addon_name = (discovery_info.config.get('addon') or discovery_info.name
+                            or self._addon_name)
+
+        # Take over the add-on's own entry or a manual entry for the same bridge: refresh its
+        # host/port/token (generated token, port change) and stop here.
+        entries = self._async_current_entries(include_ignore=False)
+        idx = matching_entry([(e.unique_id, e.data) for e in entries], data)
+        if idx is not None:
+            entry = entries[idx]
+            new = {**entry.data, **data}
+            if new != dict(entry.data) or entry.unique_id != ADDON_UNIQUE_ID:
+                self.hass.config_entries.async_update_entry(entry, data=new,
+                                                            unique_id=ADDON_UNIQUE_ID)
+                self.hass.async_create_task(self.hass.config_entries.async_reload(entry.entry_id))
+            return self.async_abort(reason='already_configured')
+
+        await self.async_set_unique_id(ADDON_UNIQUE_ID)
+        self._abort_if_unique_id_configured(updates=data)
+        self._discovered = data
+        return await self.async_step_hassio_confirm()
+
+    async def async_step_hassio_confirm(self, user_input=None):
+        errors = {}
+        data = self._discovered
+        if user_input is not None:
+            if await self._can_connect(data[CONF_HOST], data[CONF_PORT], data[CONF_TOKEN]):
+                return self.async_create_entry(title='360 S8', data=data)
+            errors['base'] = 'cannot_connect'
+        return self.async_show_form(
+            step_id='hassio_confirm', errors=errors,
+            description_placeholders={'addon': self._addon_name})

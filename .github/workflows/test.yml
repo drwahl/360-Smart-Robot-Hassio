@@ -32,4 +32,12 @@ jobs:
           node-version: '22'
       - name: Run card tests
         working-directory: custom_components/s8_local/www
-        run: for t in card_*_test.js; do echo "== $t"; node "$t" || exit 1; done
+        run: |
+          for t in card_*_test.js; do
+            echo "== $t"
+            if [ "$t" = card_math_test.js ]; then
+              node "$t" '{"width":400,"height":219,"resolution":0.05,"x_min":-11.25,"y_min":-1.15}' || exit 1
+            else
+              node "$t" || exit 1
+            fi
+          done

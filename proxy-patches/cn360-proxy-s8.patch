@@ -198,14 +198,15 @@ index 32583ac..8404276 100644
      _LOGGER.info("------------------------------------------------")
      self.update_local_control()
 diff --git a/python/HttpHandler.py b/python/HttpHandler.py
-index 24a4ce4..313e8fe 100644
+index 24a4ce4..bc345b6 100644
 --- a/python/HttpHandler.py
 +++ b/python/HttpHandler.py
-@@ -3,12 +3,15 @@ from urllib.parse import parse_qs
+@@ -3,12 +3,16 @@ from urllib.parse import parse_qs
  import logging
  import json
  import EchoServer
 +import StoryFiles
++import PushSteering
  import os
  
  _LOGGER = logging.getLogger(__name__)
@@ -217,7 +218,7 @@ index 24a4ce4..313e8fe 100644
      if flow.request.path in [
          "/clean/dev/event",
          "/clean/cmd/response"
-@@ -20,8 +23,9 @@ def request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+@@ -20,8 +24,9 @@ def request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
          _handle_ip_request(echo_server, flow)
      elif "." in flow.request.path.split("/")[-1] and os.environ.get("CACHE_STATIC", "true").lower() == "true":
          _handle_static_file_request(echo_server, flow)
@@ -228,7 +229,7 @@ index 24a4ce4..313e8fe 100644
      if flow.request.path == "/clean/dev/register":
          _handle_register_response(echo_server, flow)
      elif flow.request.path.startswith("/list/get"):
-@@ -32,66 +36,72 @@ def response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+@@ -32,66 +37,76 @@ def response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
          _handle_sync_response(echo_server, flow)
      elif "." in flow.request.path.split("/")[-1] and os.environ.get("CACHE_STATIC", "true").lower() == "true":
          _handle_static_file_response(echo_server, flow)
@@ -262,8 +263,13 @@ index 24a4ce4..313e8fe 100644
 +
  def _handle_ip_response(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
      _LOGGER.info(f"Robot got ips for socket connection: {flow.response.text}")
-     text = flow.response.text
+-    text = flow.response.text
 -    
++    original = flow.response.text
++    # Never pick the TLS (:443) push endpoint as upstream or hand it on (S8_FORCE_PLAIN_PUSH).
++    text = PushSteering.steer(original)
++    if text != original:
++        _LOGGER.info(f"Plain push endpoints after steering: {text!r}")
 +
      if "\n" in text:
          remote = text.split("\n")[0]
@@ -273,7 +279,7 @@ index 24a4ce4..313e8fe 100644
 +
      _LOGGER.info(f"Connecting proxy to {remote}")
 +    push_ips = getattr(echo_server, "push_ips", set())
-+    for line in text.splitlines():
++    for line in original.splitlines():
 +        if ":" in line:
 +            push_ips.add(line.split(":")[0].strip())
 +    echo_server.push_ips = push_ips
@@ -317,7 +323,7 @@ index 24a4ce4..313e8fe 100644
      data = {
          "materialStatus": {
              "filterTotal": int(params.get("filterTotal")[0]),
-@@ -104,7 +114,7 @@ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> Non
+@@ -104,7 +119,7 @@ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> Non
              "sensorConsume": int(params.get("sensorConsume")[0])
          }
      }
@@ -326,7 +332,7 @@ index 24a4ce4..313e8fe 100644
      # calculate percentages
      data["materialStatus"]["percent"] = {
          "filter": data["materialStatus"]["filterConsume"] / data["materialStatus"]["filterTotal"],
-@@ -112,9 +122,9 @@ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> Non
+@@ -112,9 +127,9 @@ def _handle_material_status(echo_server: EchoServer, flow: http.HTTPFlow) -> Non
          "sideBrush": data["materialStatus"]["sideBrushConsume"] / data["materialStatus"]["sideBrushTotal"],
          "sensor": data["materialStatus"]["sensorConsume"] / data["materialStatus"]["sensorTotal"]
      }
@@ -338,7 +344,7 @@ index 24a4ce4..313e8fe 100644
  def _handle_event_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
      params = parse_qs(flow.request.text, keep_blank_values=True)
  
-@@ -122,59 +132,67 @@ def _handle_event_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
+@@ -122,59 +137,67 @@ def _handle_event_request(echo_server: EchoServer, flow: http.HTTPFlow) -> None:
      if not data_list:
          _LOGGER.warning("No 'data' parameter found in request")
          return
@@ -436,7 +442,7 @@ index 24a4ce4..313e8fe 100644
      if os.path.isfile(filepath):
          _LOGGER.debug(f"Static file cached: {filepath}")
          f = open(filepath, "rb")
-@@ -182,13 +200,13 @@ def _handle_static_file_request(echo_server: EchoServer, flow: http.HTTPFlow) ->
+@@ -182,13 +205,13 @@ def _handle_static_file_request(echo_server: EchoServer, flow: http.HTTPFlow) ->
          flow.response = http.Response.make(
              200, content, {"cached": "true"}
          )
@@ -453,6 +459,96 @@ index 24a4ce4..313e8fe 100644
      _LOGGER.debug(f"Robot got static file response for file: {filepath}")
      os.makedirs(os.path.dirname(filepath), exist_ok=True)
      with open(filepath, "w") as f:
+diff --git a/python/PushSteering.py b/python/PushSteering.py
+new file mode 100644
+index 0000000..0723582
+--- /dev/null
++++ b/python/PushSteering.py
+@@ -0,0 +1,84 @@
++"""Steer the S8 away from the TLS (port 443) push channel.
++
++/list/get answers with newline-separated "<host>:<port>" push endpoints, e.g. a TLS
++"<a>:443" first and a plain "<b>:80" second. When the TLS channel is used, local
++commands cannot be injected until the robot falls back to port 80. With
++S8_FORCE_PLAIN_PUSH (default true) only plain port-80 endpoints are kept; if 360 sent
++none, each :443 entry is rewritten to the same host on :80.
++"""
++import logging
++import os
++
++_LOGGER = logging.getLogger(__name__)
++
++PLAIN_PORT = 80
++TLS_PORT = 443
++
++
++def enabled() -> bool:
++  return os.environ.get("S8_FORCE_PLAIN_PUSH", "true").strip().lower() not in ("0", "false", "no", "off")
++
++
++def parse(text: str) -> list:
++  """[(host, port)] for every well-formed "host:port" line, in order."""
++  out = []
++  for line in (text or "").splitlines():
++    host, sep, port = line.strip().rpartition(":")
++    if sep and host and port.isdigit():
++      out.append((host, int(port)))
++  return out
++
++
++def plain_endpoints(text: str) -> list:
++  """Endpoints with :443 removed (or turned into :80 if nothing else is left), deduped."""
++  eps = parse(text)
++  plain = [e for e in eps if e[1] != TLS_PORT]
++  if not plain:
++    plain = [(h, PLAIN_PORT) for h, p in eps if p == TLS_PORT]
++  seen, out = set(), []
++  for e in plain:
++    if e not in seen:
++      seen.add(e)
++      out.append(e)
++  return out
++
++
++def steer(text: str, force=None) -> str:
++  """Rewritten /list/get body (same newline layout); unchanged if disabled or no change."""
++  if force is None:
++    force = enabled()
++  eps = parse(text)
++  if not force or not any(p == TLS_PORT for _, p in eps):
++    return text
++  plain = plain_endpoints(text)
++  dropped = [f"{h}:{p}" for h, p in eps if p == TLS_PORT]
++  if any(p != TLS_PORT for _, p in eps):
++    _LOGGER.warning(f"S8_FORCE_PLAIN_PUSH: dropping TLS push endpoint(s) {dropped}")
++  else:
++    _LOGGER.warning(f"S8_FORCE_PLAIN_PUSH: no plain endpoint offered; rewriting {dropped} to :{PLAIN_PORT}")
++  # Keep the two-line layout the robot expects (primary + backup).
++  lines = [f"{h}:{p}" for h, p in plain]
++  if len(lines) == 1 and len(eps) > 1:
++    lines.append(lines[0])
++  return "\n".join(lines)
++
++
++def is_push_ip(host, push_ips) -> bool:
++  return bool(host) and (host in (push_ips or ()) or host.startswith("101.198.") or host == "104.192.110.240")
++
++
++def looks_like_tls(data: bytes) -> bool:
++  """TLS record header (ClientHello): 0x16 0x03 0x00-0x03."""
++  return len(data) > 2 and data[0] == 0x16 and data[1] == 0x03 and data[2] <= 0x03
++
++
++def tls_port_decision(addr, data: bytes, push_ips, force=None) -> str:
++  """For a robot connection to a push IP on :443: "redirect" (plain push protocol, send it
++  to the local listener) or "pass" (TLS, too short to tell, or not a push IP)."""
++  if force is None:
++    force = enabled()
++  if not force or not addr or addr[1] != TLS_PORT or not is_push_ip(addr[0], push_ips):
++    return "pass"
++  if len(data) < 3 or looks_like_tls(data):
++    return "pass"
++  return "redirect"
 diff --git a/python/StoryFiles.py b/python/StoryFiles.py
 new file mode 100644
 index 0000000..575a437
@@ -605,10 +701,22 @@ index 9e61170..2f1bef6 100644
              self.logger.error(f"Error closing socket: {e}")
 \ No newline at end of file
 diff --git a/python/mitm.py b/python/mitm.py
-index 798c284..3b2a5bc 100644
+index 798c284..c98fd4e 100644
 --- a/python/mitm.py
 +++ b/python/mitm.py
-@@ -12,14 +12,19 @@ sh.setFormatter(CustomFormatter())
+@@ -1,8 +1,10 @@
+ import os
+ import logging
+-from mitmproxy import http, tcp
++from mitmproxy import http, tcp, connection
++from mitmproxy.proxy import layers
+ from EchoServer import EchoServer
+ import HttpHandler
++import PushSteering
+ import logging
+ from CustomFormatter import CustomFormatter
+ 
+@@ -12,14 +14,19 @@ sh.setFormatter(CustomFormatter())
  
  os.makedirs(os.environ.get("LOG_PATH", "/root/logs"), exist_ok=True)
  
@@ -636,7 +744,7 @@ index 798c284..3b2a5bc 100644
  
  _LOGGER = logging.getLogger("CN360_mitm")
  _LOGGER.addHandler(sh)
-@@ -29,25 +34,24 @@ class TcpPacketAddon:
+@@ -29,25 +36,41 @@ class TcpPacketAddon:
      # Initialize the EchoServer instance
      self.echo_server = EchoServer()
        
@@ -644,14 +752,31 @@ index 798c284..3b2a5bc 100644
 +    # The S8 can retain a previously supplied command-server address after reconnecting,
 +    # and the cloud rotates among IPs/ports. Avoid a silent local-control bypass.
 +    addr = data.server.address
-+    # Only the plain-TCP push channel (port 80) is relayed locally. After a reboot the S8
-+    # may fall back to a TLS push endpoint on 443; redirecting that to the raw local
-+    # listener breaks the handshake and leaves the robot offline, so let it through.
-+    if addr and addr[1] == 80 and (addr[0] in getattr(self.echo_server, "push_ips", set())
-+                 or addr[0].startswith("101.198.") or addr[0] == "104.192.110.240"):
++    # Port 80 push connections are relayed locally here. :443 is decided in next_layer once
++    # the first bytes are known: a real TLS handshake must pass through (redirecting it to
++    # the raw local listener leaves the robot offline).
++    if addr and addr[1] == 80 and PushSteering.is_push_ip(addr[0], getattr(self.echo_server, "push_ips", set())):
 +      local = (os.environ.get("LOCAL_PROXY_IP", "192.168.0.254"), int(os.environ.get("ROBOT_PORT", "80")))
 +      _LOGGER.warning(f"Redirecting S8 push connection {addr} -> {local}")
 +      data.server.address = local
++
++  def next_layer(self, nextlayer):
++    # Script addons run before mitmproxy's built-in NextLayer, which keeps a layer set here.
++    # A robot that kept a :443 push address may speak the plain push protocol there. Real
++    # TLS (ClientHello) is passed through untouched; anything else to a known push IP on
++    # :443 is relayed to the local listener like port 80 (S8_FORCE_PLAIN_PUSH).
++    ctx_ = nextlayer.context
++    addr = ctx_.server.address
++    if nextlayer.layer or not addr or addr[1] != PushSteering.TLS_PORT or ctx_.client.transport_protocol != "tcp":
++      return
++    decision = PushSteering.tls_port_decision(addr, nextlayer.data_client(),
++                                              getattr(self.echo_server, "push_ips", set()))
++    if decision == "redirect":
++      local = (os.environ.get("LOCAL_PROXY_IP", "192.168.0.254"), int(os.environ.get("ROBOT_PORT", "80")))
++      _LOGGER.warning(f"Non-TLS S8 push connection to {addr}; redirecting -> {local}")
++      # The eager upstream connection to :443 stays idle and closes with the client.
++      ctx_.server = connection.Server(address=local)
++      nextlayer.layer = layers.TCPLayer(ctx_)
 +
    def tcp_start(self, flow: tcp.TCPFlow):
 -    """Robot should only be able to connect to local echo server."""

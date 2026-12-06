@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 ( cd bridge && python3 -W ignore::ResourceWarning -m unittest discover -p 'test_*.py' 2>&1 | tail -3 )
 [ -f proxy-patches/test_area_setting.py ] && ( cd proxy-patches && PYTHONPATH=../bridge python3 -W ignore::ResourceWarning -m unittest test_area_setting 2>&1 | tail -3 )
 ( cd deploy && python3 -W ignore::ResourceWarning -m unittest discover -p 'test_*.py' 2>&1 | tail -3 )
+[ -f proxy-patches/test_push_steering.py ] && ( cd proxy-patches && python3 -m unittest test_push_steering 2>&1 | tail -3 )
 ( cd custom_components/s8_local/www && for t in card_*_test.js; do
     if [ "$t" = card_math_test.js ]; then
       node "$t" '{"width":400,"height":219,"resolution":0.05,"x_min":-11.25,"y_min":-1.15}'

@@ -436,6 +436,95 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
             b.STATE.PATH_KEEP_RUNS = orig
             b.STATE.db.execute('DELETE FROM path_runs'); b.STATE.db.commit()
 
+    def test_rooms_local_flow(self):
+        """Proxy sync, HA edit -> override + 26100 areaModify, robot fetch served locally, undo,
+        room clean -> activeIds + 26100 start, gates and the map-safety guard."""
+        import base64, s8_rooms as sr
+        cid = 'SN1-1700000000'
+        blob = bytes([0xf0, 1]) + bytes([127] * 16)
+        rooms = [{'id': i, 'name': base64.b64encode(f'Room {i}'.encode()).decode(), 'cleanTimes': 1,
+                  'material': 0, 'radius': 0, 'relativeRoom': -1, 'roomType': '', 'waterPump': 1,
+                  'windMode': 'auto', 'vertexs': [[-2000 + 2000 * i, -2000], [2000 * i, -2000],
+                                                 [2000 * i, 2000], [-2000 + 2000 * i, 2000]]} for i in range(2)]
+        b.STATE.put_map({'mapId': 9, 'cleanId': cid, 'width': 4, 'height': 4, 'resolution': 0.05, 'x_min': 0.0,
+                         'y_min': 0.0, 'lz4_len': len(blob), 'map': base64.b64encode(blob).decode(),
+                         'smartArea': {'value': [{k: v for k, v in r.items() if k not in ('windMode', 'waterPump')}
+                                                 for r in rooms]}, 'area': []})
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': cid, 'pos': [-1000, 0]})
+        b.STATE.current['link'] = {'robot_connected': True}
+        cloud = {'activeIds': [0], 'areaCleanActiveId': [], 'autoOrder': True, 'cleanTimes': 1, 'isAttrOn': 1,
+                 'mapId': 9, 'value': rooms}
+        sent = []; orig = b.robot_request
+
+        def fake(info, data, timeout=45, auto_wake=False, wakes=False):
+            sent.append((info, data, wakes))
+            # robot acks, then fetches getAreaSetting through the proxy
+            def fetch():  # what the proxy does: ask the bridge, else forward to 360 and record its answer
+                with b.LOCK:
+                    if b.proxy_area_setting(data['cleanid']) is None:
+                        b.record_cloud_area_setting(data['cleanid'], json.dumps(sr.envelope(cloud)))
+            threading.Timer(0.05, fetch).start()
+            return {'code': 0}
+        b.robot_request = fake
+        try:
+            # nothing known about per-room settings yet (map push lacks them): no proxy answer, no writes
+            self.assertIsNone(b.proxy_area_setting(cid))
+            b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED, b.ENABLE_ROOMS_LOCAL = True, True, True
+            with self.assertRaisesRegex(ValueError, 'not seen'): b.change_room(0, water=2)
+            # proxy records 360's answer (app edit) -> baseline known, still no local override
+            r = b.record_cloud_area_setting(cid, json.dumps(sr.envelope(cloud)).encode())
+            self.assertEqual((r['rooms'], r['override']), (2, None))
+            self.assertIsNone(b.proxy_area_setting(cid))
+            # gates
+            b.ENABLE_ROOMS_LOCAL = False
+            with self.assertRaisesRegex(PermissionError, 'S8_ROOMS_LOCAL'): b.change_room(0, water=2)
+            b.ENABLE_ROOMS_LOCAL, b.ENABLE_UNVERIFIED = True, False
+            with self.assertRaisesRegex(PermissionError, 'not been verified'): b.change_room(0, water=2)
+            with self.assertRaisesRegex(PermissionError, 'not been verified'): b.clean_rooms([1])
+            b.ENABLE_UNVERIFIED = True
+            # HA rename + settings
+            v = b.change_room(1, name='Office', suction='strong', water=3, passes=2)
+            self.assertEqual(sent[-1][:2], ('26100', {'cleanid': cid, 'cmd': 'areaModify', 'mapId': 9, 'mapUrl': ''}))
+            self.assertTrue(v['robot_fetched'])
+            self.assertEqual(v['rooms'][1], {'id': 1, 'name': 'Office', 'suction': 'strong', 'water': 3,
+                                             'passes': 2, 'room_type': None, 'selected': False})
+            served = sr.parse_envelope(b.proxy_area_setting(cid))
+            self.assertEqual(served['value'][0], rooms[0])  # untouched room keeps 360's settings
+            self.assertEqual(base64.b64decode(served['value'][1]['name']).decode(), 'Office')
+            self.assertEqual(served['activeIds'], [0])
+            # undo -> back to no override -> proxy lets 360 answer again
+            u = b.restore_rooms()
+            self.assertEqual(sent[-1][1]['cmd'], 'areaModify')
+            self.assertFalse(u['local_override'])
+            self.assertIsNone(b.proxy_area_setting(cid))
+            # room clean: activeIds then 26100 start
+            r = b.clean_rooms([1])
+            self.assertEqual(sent[-1], ('26100', {'cleanid': cid, 'cmd': 'start', 'mapId': 0, 'mapUrl': ''}, True))
+            self.assertEqual((r['rooms'], r['robot_fetched']), ([1], True))
+            self.assertEqual(json.loads(b.proxy_area_setting(cid)['data']['areaSetting'])['activeIds'], [1])
+            self.assertEqual(b.LAST_COMMAND['name'], 'clean_rooms')
+            with self.assertRaisesRegex(ValueError, 'no room'): b.clean_rooms([7])
+            # off the map: refused like start / zone clean
+            b.STATE.update_status({'mode': 'idle', 'cleanId': cid, 'pos': [6930, 3194]})
+            n = len(sent)
+            with self.assertRaisesRegex(b.UnsafeStart, 'outside the rooms'): b.clean_rooms([1])
+            self.assertEqual(len(sent), n)
+            # app edit after ours wins for that field
+            b.STATE.update_status({'mode': 'fullcharge', 'cleanId': cid, 'pos': [-1000, 0]})
+            b.change_room(0, water=3)
+            newer = json.loads(json.dumps(cloud)); newer['value'][0]['waterPump'] = 0
+            r = b.record_cloud_area_setting(cid, json.dumps(sr.envelope(newer)))
+            self.assertIn('room 0 waterPump', r['dropped'])
+            self.assertEqual(b.rooms_view()['rooms'][0]['water'], 0)
+            ev = [e['summary'] for e in b.STATE.events(limit=40)]
+            self.assertTrue(any('room 1 settings' in s for s in ev) and any('room clean [1]' in s for s in ev))
+            with self.assertRaisesRegex(ValueError, 'invalid cleanId'): b.proxy_area_setting('../x')
+        finally:
+            b.robot_request = orig
+            b.ENABLE_COMMANDS, b.ENABLE_UNVERIFIED, b.ENABLE_ROOMS_LOCAL = False, False, False
+            b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+            b.STATE.db.execute('DELETE FROM stories WHERE clean_id=?', (cid,)); b.STATE.db.commit()
+
     def test_alert_long_poll(self):
         seq0, _ = b.wait_alerts(10**9, 0)  # resync path
         t = threading.Timer(0.2, lambda: b.ingest({'data': {'infoType': 20003,

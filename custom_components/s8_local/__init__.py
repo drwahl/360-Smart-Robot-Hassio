@@ -1,7 +1,7 @@
 """Home Assistant integration for the S8 local bridge.
 
 The bridge stores maps/history itself; this integration never talks to the vendor
-cloud. The only robot command is switching the multi-story map (bridge opt-in).
+cloud. Robot commands go through the bridge and are opt-in there.
 """
 import logging
 import aiohttp
@@ -46,7 +46,8 @@ class S8Coordinator(DataUpdateCoordinator):
     async def post(self,path,body=None,timeout=15):
         # Commands/schedule writes may wake a dormant robot first (~20-75 s).
         if self.auto_wake and isinstance(body,dict) and (path.startswith('/api/command/') or
-                path.startswith('/api/setting/') or path.startswith('/api/schedule/')):
+                path.startswith('/api/setting/') or path.startswith('/api/schedule/') or
+                path.startswith('/api/rooms/')):
             body={**body,'auto_wake':True}; timeout=max(timeout,150)
         session=async_get_clientsession(self.hass)
         async with session.post(self.base+path,headers=self.headers,json=body,
@@ -72,9 +73,11 @@ class S8Coordinator(DataUpdateCoordinator):
             except aiohttp.ClientResponseError: events=[]
             try: zones=await self.get('/api/zones')
             except aiohttp.ClientResponseError: zones=None  # no map yet
+            try: rooms=await self.get('/api/rooms/settings')
+            except aiohttp.ClientResponseError: rooms=None  # no map yet / older bridge
             return {'status':status,'materials':materials,'maps':maps,'stories':stories,'alerts':alerts,
                     'all_stories':all_stories,
-                    'history':history,'zones':zones,'events':events}
+                    'history':history,'zones':zones,'events':events,'rooms':rooms}
         except (aiohttp.ClientError,TimeoutError,ValueError) as exc:
             raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
 
@@ -245,6 +248,49 @@ def _register_services(hass):
     hass.services.async_register(DOMAIN,'restore_pinned_map',restore_pinned_map,schema=vol.Schema({
         vol.Optional('map'):cv.string}))
 
+    # ---- rooms (local): names + per-room settings served to the robot by the bridge ----
+    def _room_id(call):
+        """`room` is a room id or its current name (as shown by vacuum segments)."""
+        target=str(call.data['room']).strip()
+        if target.isdigit(): return int(target)
+        rooms=((_bridge().data or {}).get('rooms') or {}).get('rooms') or []
+        match=[r for r in rooms if r['name'].casefold()==target.casefold()]
+        if len(match)!=1: raise HomeAssistantError(f'no single room named {target!r}')
+        return match[0]['id']
+
+    async def _room(rid,body):
+        try:
+            r=await _bridge().post(f'/api/rooms/{rid}',body,timeout=90)
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8 rooms: {exc.message}') from exc
+        await _bridge().async_request_refresh()
+        return r
+
+    async def rename_room(call):
+        await _room(_room_id(call),{'name':call.data['name']})
+    async def set_room(call):
+        body={k:call.data[k] for k in ('suction','water','passes','name') if k in call.data}
+        if not body: raise HomeAssistantError('give suction, water and/or passes')
+        await _room(_room_id(call),body)
+    async def undo_room_change(call):
+        snap=call.data.get('snapshot')
+        try:
+            await _bridge().post('/api/rooms/restore'+(f'/{snap}' if snap else ''),{},timeout=90)
+        except aiohttp.ClientResponseError as exc:
+            raise HomeAssistantError(f'360 S8 rooms: {exc.message}') from exc
+        await _bridge().async_request_refresh()
+
+    room=vol.Any(vol.All(vol.Coerce(int),vol.Range(min=0,max=63)),cv.string)
+    hass.services.async_register(DOMAIN,'rename_room',rename_room,schema=vol.Schema({
+        vol.Required('room'):room, vol.Required('name'):vol.All(cv.string,vol.Length(min=1,max=24))}))
+    hass.services.async_register(DOMAIN,'set_room',set_room,schema=vol.Schema({
+        vol.Required('room'):room,
+        vol.Optional('suction'):vol.In(['quiet','auto','strong','max']),
+        vol.Optional('water'):vol.All(vol.Coerce(int),vol.In([0,1,2,3])),
+        vol.Optional('passes'):vol.All(vol.Coerce(int),vol.In([1,2]))}))
+    hass.services.async_register(DOMAIN,'undo_room_change',undo_room_change,schema=vol.Schema({
+        vol.Optional('snapshot'):vol.All(vol.Coerce(int),vol.Range(min=1))}))
+
     async def clean_area(call):
         rects=call.data['rects']
         if rects and not isinstance(rects[0],list): rects=[rects]  # a single [x1,y1,x2,y2]
@@ -305,6 +351,7 @@ async def async_unload_entry(hass,entry):
         if not any(k.endswith('_schedule') for k in hass.data[DOMAIN]):
             for s in ('add_schedule','update_schedule','delete_schedule','set_do_not_disturb',
                       'add_zone','delete_zone','undo_zone_change','rename_map','clean_area',
-                      'pin_map','hide_map','restore_pinned_map'):
+                      'pin_map','hide_map','restore_pinned_map',
+                      'rename_room','set_room','undo_room_change'):
                 hass.services.async_remove(DOMAIN,s)
     return ok

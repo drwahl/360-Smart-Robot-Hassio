@@ -161,9 +161,10 @@ only covers the order and the checks. Placeholders: `<robot IP>`, `<HA host>`,
 `<old proxy host>`, `<proxy-dir>`.
 
 1. **Install the dev add-on with commands off.** Add the repository, install
-   *360 S8 Local (dev)*, keep `enable_commands`/`enable_unverified` off and
-   `manage_iptables` off. Use the same feature flags as the old host
-   (`area_setting_mode`, `force_plain_push`, `cloud_mode`, ...). Start it.
+   *360 S8 Local (dev)*, turn `enable_commands` and `manage_iptables` off for the
+   cutover (both default to on) and keep `enable_unverified` off. Use the same feature
+   flags as the old host (`area_setting_mode`, `force_plain_push`, `cloud_mode`, ...).
+   Start it.
 2. **Check ports on the HA host** (*Terminal & SSH* add-on, or the add-on log): the proxy
    on `proxy_port` (8080), the push port `robot_port` (80), local control 4468 and the
    bridge on 8787 must be listening and not taken by another add-on:

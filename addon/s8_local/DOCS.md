@@ -16,24 +16,31 @@ Project: <https://github.com/drwahl/360-Smart-Robot-Hassio>
 
 ## First-time setup
 
-Do these in order; each step can be checked before the next.
+1. **Install the add-on** and the **360 S8 Local** integration (HACS → custom repository
+   `https://github.com/drwahl/360-Smart-Robot-Hassio`, type *Integration*; restart Home
+   Assistant).
+2. **Set `robot_ip`** (give the robot a DHCP reservation first) and **start the add-on**.
+   The log must show `iptables redirect for <ROBOT_IP> -> :<PROXY_PORT>`. Without
+   `robot_ip` the add-on still runs but warns `Set robot_ip to enable the redirect`.
+3. **Add the integration**: it is discovered automatically. Open *Settings → Devices &
+   services*, click **Configure** on *360 S8 Local* and confirm. Host, port and token
+   come from the add-on; nothing to type.
+4. **Route the robot to this host at your router** (see *Routing* below and
+   [docs/ROUTING.md](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/docs/ROUTING.md)).
+   Then reset the router's connection states for the robot, or power-cycle the robot.
+5. **Confirm in the log** that the robot arrives: `/list/get`, the robot's push login, and
+   status updates. The 360 app keeps working.
 
-1. **Install the add-on with commands off.** Keep `enable_commands` and
-   `enable_unverified` off. Start it and check the log: the proxy listens on
-   `proxy_port` and the bridge on `bridge_port`. Nothing reaches the robot yet.
-2. **Set `robot_ip` and turn on `manage_iptables`.** Give the robot a DHCP reservation
-   first. Restart the add-on; the log must show
-   `iptables redirect for <ROBOT_IP> -> :<PROXY_PORT>`.
-3. **Route the robot to this host at your router** (see *Routing* below). Then reset the
-   router's connection states for the robot, or power-cycle the robot.
-4. **Confirm in the log** that the robot arrives: `/list/get`, the robot's push login, and
-   status updates. The 360 app should keep working.
-5. **Add the integration**: *Settings → Devices & services → Add integration →
-   360 S8 Local*, host `127.0.0.1` (or this host's address), token = `bridge_token` (any
-   value if the token is empty and the bridge listens on loopback). The integration is
-   installed via HACS (custom repository `https://github.com/drwahl/360-Smart-Robot-Hassio`,
-   type *Integration*).
-6. Only then, if you want control from Home Assistant, turn on `enable_commands`.
+Defaults: robot commands are **on** (start, pause, resume, dock, schedules, zones,
+settings) and map restore is on, but only commands verified on a real S8 are exposed;
+`enable_unverified` stays off. Turn `enable_commands` off for a read-only setup.
+
+The bridge always requires a token. Leave `bridge_token` empty and the add-on generates
+one on first start (kept in `/data/bridge/token`, never logged) and hands it to Home
+Assistant through discovery. To add the integration by hand instead (*Add integration →
+360 S8 Local*): host `127.0.0.1`, port `bridge_port`, token = your `bridge_token` (set
+one if you need to type it). Home Assistant Core runs on the host network like this
+add-on, so `127.0.0.1` reaches the bridge.
 
 ## Routing
 
@@ -103,11 +110,11 @@ and troubleshooting are in
 | `proxy_port` | 8080 | mitmproxy transparent listener; the robot's 80/443 is redirected here. |
 | `block_update` | true | Block robot firmware updates. |
 | `bridge_bind` | 127.0.0.1 | Bridge listen address. Loopback is enough for the integration on this host. |
-| `bridge_port` | 8787 | Bridge API port (the integration uses 8787). |
-| `bridge_token` | – | Bearer token; required if `bridge_bind` is not loopback. |
-| `enable_commands` | false | Allow robot commands (start, dock, zones, settings). |
+| `bridge_port` | 8787 | Bridge API port (sent to the integration by discovery). |
+| `bridge_token` | generated | Bearer token. Empty = generated once and kept in `/data/bridge/token`; sent to the integration by discovery. |
+| `enable_commands` | true | Allow robot commands (start, pause, dock, schedules, zones, settings); S8-verified commands only unless `enable_unverified`. |
 | `enable_unverified` | false | Also allow commands not yet verified on a real S8. |
-| `enable_map_restore` | false | Allow restoring saved multi-floor maps to the robot. |
+| `enable_map_restore` | true | Allow restoring saved multi-floor maps to the robot (only on request). |
 | `auto_restore_pinned` | false | Automatically restore the pinned home map. |
 | `rooms_local` | false | Serve room settings from the bridge (experimental). |
 | `area_setting_mode` | local | `local`, `merge` or `off` for the robot's area-setting requests. |
@@ -117,8 +124,8 @@ and troubleshooting are in
 | `cloud_mode` | off | `off`, `fallback` or `local` registration handling (`S8_CLOUD_MODE`). |
 | `wake_method` | start_pause | Auto-wake method: `start_pause` or `dock_stop` (unverified). |
 | `schedule_write_dormant` | false | Try schedule writes without waking the robot (unverified). |
-| `manage_iptables` | false | Install the redirect/NAT rules above; removed on stop. Needs `robot_ip`. |
-| `robot_ip` | – | The robot's LAN address. |
+| `manage_iptables` | true | Install the redirect/NAT rules above; removed on stop. Does nothing (warning in the log) until `robot_ip` is set. |
+| `robot_ip` | – | The robot's LAN IPv4 address. |
 | `interface` | auto | Host interface for the robot's NAT; empty = default-route interface. |
 | `lan_subnet` | auto | Subnet excluded from the redirect (CIDR); empty = subnet of `interface`. |
 | `log_level` | info | Proxy log level. |
@@ -128,15 +135,15 @@ Host ports in use: `proxy_port`, `robot_port`, 4468 (proxy local control, loopba
 
 ## Safety
 
-- **Commands are off by default.** With `enable_commands` off the add-on is read-only:
-  status, maps, history. Turn it on only when the robot's data is arriving.
+- **Commands are on by default, limited to commands verified on a real S8.** Turn
+  `enable_commands` off for a read-only add-on (status, maps, history).
 - **Unverified commands** (`enable_unverified`, `dock_stop`, `schedule_write_dormant`) have
   not been tested on a real S8. Use them only while you watch the robot.
 - Start, zone cleaning and auto-wake are refused unless the robot is docked or inside a
   room of its saved map. Auto-wake may make the robot move briefly.
 - Zone and room writes are snapshotted first and can be undone.
-- `enable_map_restore` and `auto_restore_pinned` write the robot's map; keep them off
-  unless you need multi-floor maps.
+- `enable_map_restore` (on) allows restoring a saved map when you ask for it;
+  `auto_restore_pinned` (off) does it automatically. Both write the robot's map.
 - If the add-on or the HA host is down, a router set up as above fails open and the robot
   uses 360's cloud directly.
 

@@ -19,6 +19,9 @@ host_network: true
 # NET_ADMIN only for the optional iptables redirect (manage_iptables).
 privileged:
   - NET_ADMIN
+# /share only for the one-time import of a standalone install (/share/s8_local_import).
+map:
+  - share:ro
 # Ports used on the host network (informational; host_network exposes them directly):
 #   8080/tcp  mitmproxy transparent listener (robot 80/443 redirected here)
 #   80/tcp    robot push socket (robot_port)

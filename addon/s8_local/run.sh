@@ -10,6 +10,22 @@ chmod 700 "$DATA"
 # mitmproxy CA (the robot must trust it) and proxy files live in /data so they survive updates.
 if [ ! -L /root/.mitmproxy ]; then rm -rf /root/.mitmproxy; ln -s "$DATA/mitmproxy" /root/.mitmproxy; fi
 
+# ---- one-time import from a standalone proxy/bridge (docs/OPERATIONS.md) -----
+# Put the old files in /share/s8_local_import/ (state.sqlite3, stories/, mitmproxy/,
+# pushkey.txt, product_id.txt); they are copied once, before anything starts.
+IMPORT=/share/s8_local_import
+if [ -d "$IMPORT" ] && [ ! -e "$DATA/.imported" ]; then
+  bashio::log.info "Importing state from ${IMPORT}"
+  if [ -f "$IMPORT/state.sqlite3" ]; then cp -f "$IMPORT/state.sqlite3" "$DATA/bridge/state.sqlite3"; fi
+  if [ -d "$IMPORT/stories" ]; then cp -a "$IMPORT/stories/." "$DATA/proxy/stories/"; fi
+  if [ -d "$IMPORT/mitmproxy" ]; then cp -a "$IMPORT/mitmproxy/." "$DATA/mitmproxy/"; fi
+  for f in pushkey.txt product_id.txt; do
+    if [ -f "$IMPORT/$f" ]; then cp -f "$IMPORT/$f" "$DATA/proxy/$f"; fi
+  done
+  date -Is > "$DATA/.imported"
+  bashio::log.info "Import done; remove ${IMPORT} when the add-on works"
+fi
+
 LOCAL_PROXY_IP="$(bashio::config 'local_proxy_ip')"
 if [ -z "$LOCAL_PROXY_IP" ]; then
   LOCAL_PROXY_IP="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"

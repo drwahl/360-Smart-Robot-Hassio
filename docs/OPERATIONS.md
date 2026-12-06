@@ -168,12 +168,13 @@ only covers the order and the checks. Placeholders: `<robot IP>`, `<HA host>`,
    on `proxy_port` (8080), the push port `robot_port` (80), local control 4468 and the
    bridge on 8787 must be listening and not taken by another add-on:
    `ss -ltnp | grep -E ':(80|8080|4468|8787) '`. Fix conflicts before continuing.
-3. **Carry over state (optional).** Copy the old host's `pushkey.txt`, mitmproxy CA
-   (`~/.mitmproxy`) and the bridge's `state.sqlite3` into the add-on's `/data`
-   (`/data/proxy/`, `/data/mitmproxy/`, `/data/bridge/`; on the host under
-   `/mnt/data/supervisor/addons/data/<repo-id>_s8_local_dev/`, needs host SSH access) with
-   the add-on stopped. Without
-   the CA, the robot must trust the add-on's new CA (see upstream cn360-proxy).
+3. **Carry over state (optional).** With the add-on stopped, put the old host's files in
+   `/share/s8_local_import/` on the HA host (Samba share or *Terminal & SSH*):
+   `state.sqlite3` (bridge), `stories/` (captured map files), `mitmproxy/` (the CA,
+   from the proxy's `certs/`), `pushkey.txt`, `product_id.txt`. On the next start the
+   add-on copies them into `/data` once (marker `/data/.imported`) and logs
+   `Import done`; then delete `/share/s8_local_import/`. Without the old CA the robot
+   must trust the add-on's new one (see upstream cn360-proxy).
 4. **Enable the redirect.** Set `robot_ip: <robot IP>` and `manage_iptables: true`, restart
    the add-on. The log must show `iptables redirect for <robot IP> -> :8080`. Nothing
    changes for the robot yet: the router still sends it to `<old proxy host>`.

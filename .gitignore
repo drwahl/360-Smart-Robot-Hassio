@@ -14,3 +14,8 @@ certs/
 logs/
 data/
 addon/*/src/
+
+# Brand / add-on store images (scripts/make_icons.py)
+!custom_components/s8_local/brand/*.png
+!addon/*/icon.png
+!addon/*/logo.png

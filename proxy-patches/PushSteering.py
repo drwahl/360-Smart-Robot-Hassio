@@ -61,3 +61,24 @@ def steer(text: str, force=None) -> str:
   if len(lines) == 1 and len(eps) > 1:
     lines.append(lines[0])
   return "\n".join(lines)
+
+
+def is_push_ip(host, push_ips) -> bool:
+  return bool(host) and (host in (push_ips or ()) or host.startswith("101.198.") or host == "104.192.110.240")
+
+
+def looks_like_tls(data: bytes) -> bool:
+  """TLS record header (ClientHello): 0x16 0x03 0x00-0x03."""
+  return len(data) > 2 and data[0] == 0x16 and data[1] == 0x03 and data[2] <= 0x03
+
+
+def tls_port_decision(addr, data: bytes, push_ips, force=None) -> str:
+  """For a robot connection to a push IP on :443: "redirect" (plain push protocol, send it
+  to the local listener) or "pass" (TLS, too short to tell, or not a push IP)."""
+  if force is None:
+    force = enabled()
+  if not force or not addr or addr[1] != TLS_PORT or not is_push_ip(addr[0], push_ips):
+    return "pass"
+  if len(data) < 3 or looks_like_tls(data):
+    return "pass"
+  return "redirect"

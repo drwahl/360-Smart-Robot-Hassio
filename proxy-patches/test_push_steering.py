@@ -55,6 +55,34 @@ class SteerTests(unittest.TestCase):
             P.steer(f'{TLS}\n{PLAIN}', force=True)
         self.assertIn('dropping TLS', cm.output[0])
 
+    def test_upstream_prefers_plain(self):
+        # _handle_ip_response connects the proxy's own cloud socket to the first line.
+        self.assertEqual(P.steer(f'{TLS}\n{PLAIN}', force=True).splitlines()[0], PLAIN)
+
+
+class TlsPortDecisionTests(unittest.TestCase):
+    PUSH = {'203.0.113.10'}
+    HELLO = bytes([0x16, 0x03, 0x01, 0x02, 0x00, 0x01])
+    PLAIN_FRAME = b'\x00\x05\x00\x01'
+
+    def d(self, addr, data, force=True):
+        return P.tls_port_decision(addr, data, self.PUSH, force=force)
+
+    def test_tls_hello_passes(self):
+        self.assertEqual(self.d(('203.0.113.10', 443), self.HELLO), 'pass')
+
+    def test_plain_push_on_443_redirected(self):
+        self.assertEqual(self.d(('203.0.113.10', 443), self.PLAIN_FRAME), 'redirect')
+
+    def test_unknown_ip_or_port_or_disabled_pass(self):
+        self.assertEqual(self.d(('192.0.2.5', 443), self.PLAIN_FRAME), 'pass')
+        self.assertEqual(self.d(('203.0.113.10', 80), self.PLAIN_FRAME), 'pass')
+        self.assertEqual(self.d(('203.0.113.10', 443), self.PLAIN_FRAME, force=False), 'pass')
+        self.assertEqual(self.d(None, self.PLAIN_FRAME), 'pass')
+
+    def test_short_data_passes(self):
+        self.assertEqual(self.d(('203.0.113.10', 443), b'\x00\x05'), 'pass')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -461,10 +461,10 @@ index 24a4ce4..bc345b6 100644
      with open(filepath, "w") as f:
 diff --git a/python/PushSteering.py b/python/PushSteering.py
 new file mode 100644
-index 0000000..b84f7fc
+index 0000000..0723582
 --- /dev/null
 +++ b/python/PushSteering.py
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,84 @@
 +"""Steer the S8 away from the TLS (port 443) push channel.
 +
 +/list/get answers with newline-separated "<host>:<port>" push endpoints, e.g. a TLS
@@ -528,6 +528,27 @@ index 0000000..b84f7fc
 +  if len(lines) == 1 and len(eps) > 1:
 +    lines.append(lines[0])
 +  return "\n".join(lines)
++
++
++def is_push_ip(host, push_ips) -> bool:
++  return bool(host) and (host in (push_ips or ()) or host.startswith("101.198.") or host == "104.192.110.240")
++
++
++def looks_like_tls(data: bytes) -> bool:
++  """TLS record header (ClientHello): 0x16 0x03 0x00-0x03."""
++  return len(data) > 2 and data[0] == 0x16 and data[1] == 0x03 and data[2] <= 0x03
++
++
++def tls_port_decision(addr, data: bytes, push_ips, force=None) -> str:
++  """For a robot connection to a push IP on :443: "redirect" (plain push protocol, send it
++  to the local listener) or "pass" (TLS, too short to tell, or not a push IP)."""
++  if force is None:
++    force = enabled()
++  if not force or not addr or addr[1] != TLS_PORT or not is_push_ip(addr[0], push_ips):
++    return "pass"
++  if len(data) < 3 or looks_like_tls(data):
++    return "pass"
++  return "redirect"
 diff --git a/python/StoryFiles.py b/python/StoryFiles.py
 new file mode 100644
 index 0000000..575a437
@@ -680,10 +701,22 @@ index 9e61170..2f1bef6 100644
              self.logger.error(f"Error closing socket: {e}")
 \ No newline at end of file
 diff --git a/python/mitm.py b/python/mitm.py
-index 798c284..3b2a5bc 100644
+index 798c284..c98fd4e 100644
 --- a/python/mitm.py
 +++ b/python/mitm.py
-@@ -12,14 +12,19 @@ sh.setFormatter(CustomFormatter())
+@@ -1,8 +1,10 @@
+ import os
+ import logging
+-from mitmproxy import http, tcp
++from mitmproxy import http, tcp, connection
++from mitmproxy.proxy import layers
+ from EchoServer import EchoServer
+ import HttpHandler
++import PushSteering
+ import logging
+ from CustomFormatter import CustomFormatter
+ 
+@@ -12,14 +14,19 @@ sh.setFormatter(CustomFormatter())
  
  os.makedirs(os.environ.get("LOG_PATH", "/root/logs"), exist_ok=True)
  
@@ -711,7 +744,7 @@ index 798c284..3b2a5bc 100644
  
  _LOGGER = logging.getLogger("CN360_mitm")
  _LOGGER.addHandler(sh)
-@@ -29,25 +34,24 @@ class TcpPacketAddon:
+@@ -29,25 +36,41 @@ class TcpPacketAddon:
      # Initialize the EchoServer instance
      self.echo_server = EchoServer()
        
@@ -719,14 +752,31 @@ index 798c284..3b2a5bc 100644
 +    # The S8 can retain a previously supplied command-server address after reconnecting,
 +    # and the cloud rotates among IPs/ports. Avoid a silent local-control bypass.
 +    addr = data.server.address
-+    # Only the plain-TCP push channel (port 80) is relayed locally. After a reboot the S8
-+    # may fall back to a TLS push endpoint on 443; redirecting that to the raw local
-+    # listener breaks the handshake and leaves the robot offline, so let it through.
-+    if addr and addr[1] == 80 and (addr[0] in getattr(self.echo_server, "push_ips", set())
-+                 or addr[0].startswith("101.198.") or addr[0] == "104.192.110.240"):
++    # Port 80 push connections are relayed locally here. :443 is decided in next_layer once
++    # the first bytes are known: a real TLS handshake must pass through (redirecting it to
++    # the raw local listener leaves the robot offline).
++    if addr and addr[1] == 80 and PushSteering.is_push_ip(addr[0], getattr(self.echo_server, "push_ips", set())):
 +      local = (os.environ.get("LOCAL_PROXY_IP", "192.168.0.254"), int(os.environ.get("ROBOT_PORT", "80")))
 +      _LOGGER.warning(f"Redirecting S8 push connection {addr} -> {local}")
 +      data.server.address = local
++
++  def next_layer(self, nextlayer):
++    # Script addons run before mitmproxy's built-in NextLayer, which keeps a layer set here.
++    # A robot that kept a :443 push address may speak the plain push protocol there. Real
++    # TLS (ClientHello) is passed through untouched; anything else to a known push IP on
++    # :443 is relayed to the local listener like port 80 (S8_FORCE_PLAIN_PUSH).
++    ctx_ = nextlayer.context
++    addr = ctx_.server.address
++    if nextlayer.layer or not addr or addr[1] != PushSteering.TLS_PORT or ctx_.client.transport_protocol != "tcp":
++      return
++    decision = PushSteering.tls_port_decision(addr, nextlayer.data_client(),
++                                              getattr(self.echo_server, "push_ips", set()))
++    if decision == "redirect":
++      local = (os.environ.get("LOCAL_PROXY_IP", "192.168.0.254"), int(os.environ.get("ROBOT_PORT", "80")))
++      _LOGGER.warning(f"Non-TLS S8 push connection to {addr}; redirecting -> {local}")
++      # The eager upstream connection to :443 stays idle and closes with the client.
++      ctx_.server = connection.Server(address=local)
++      nextlayer.layer = layers.TCPLayer(ctx_)
 +
    def tcp_start(self, flow: tcp.TCPFlow):
 -    """Robot should only be able to connect to local echo server."""

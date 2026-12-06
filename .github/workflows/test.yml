@@ -30,6 +30,24 @@ jobs:
       - name: Proxy patches apply to pinned upstream
         run: scripts/apply-proxy-patches.sh "$RUNNER_TEMP/cn360-proxy"
 
+  integration:
+    name: Integration tests (pytest-homeassistant-custom-component)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # pytest-homeassistant-custom-component 0.13.375 (HA 2026.10) requires Python >= 3.14
+          python-version: '3.14'
+      - name: Install test dependencies (pinned)
+        run: python -m pip install --upgrade pip -r tests/requirements.txt
+      - name: pytest with coverage
+        run: |
+          python -m pytest -p no:cacheprovider --cov=custom_components.s8_local \
+            --cov-report=term-missing --cov-report=xml
+          echo '### s8_local coverage' >> "$GITHUB_STEP_SUMMARY"
+          python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
   blueprints:
     name: Blueprints validate with Home Assistant
     runs-on: ubuntu-latest

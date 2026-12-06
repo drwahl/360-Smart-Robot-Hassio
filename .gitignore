@@ -19,3 +19,8 @@ addon/*/src/
 !custom_components/s8_local/brand/*.png
 !addon/*/icon.png
 !addon/*/logo.png
+
+# HA integration test venv / coverage (tests/README.md)
+.venv/
+.coverage
+coverage.xml

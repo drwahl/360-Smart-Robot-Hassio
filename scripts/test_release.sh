@@ -7,6 +7,9 @@ git clone -q "$HERE" "$T/r"
 cd "$T/r"
 git checkout -q -B main HEAD
 git remote remove origin
+# Start without release tags so the "first release" path is deterministic (CI tag builds
+# check out the tag being released).
+git tag -l | xargs -r git tag -d >/dev/null
 # Use the working tree's release.sh / helpers (they may not be committed yet).
 cp "$HERE/scripts/release.sh" "$HERE/scripts/sync_dev_addon.py" scripts/
 git add -A scripts && git -c user.name=t -c user.email=t@example.invalid commit -qm wip --allow-empty

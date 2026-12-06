@@ -1,0 +1,74 @@
+blueprint:
+  name: 360 S8 – robot disconnected from the local proxy
+  description: >-
+    Notifies when the robot hasn't been connected to the local proxy for a while. Usual
+    causes: the router no longer routes the robot through the Home Assistant host, the
+    *360 S8 Local* add-on is stopped, or the robot is off / out of Wi-Fi range. Check the
+    add-on log and the router's policy route for the robot.
+
+
+    Your notification actions can use `{{ message }}` and `{{ title }}`.
+  domain: automation
+  source_url: https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/robot_disconnected.yaml
+  author: 360 S8 Local
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    connected_sensor:
+      name: Robot connected sensor
+      description: The robot's *Robot connected* sensor.
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+    minutes:
+      name: Minutes disconnected
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 240
+          unit_of_measurement: min
+    notify_actions:
+      name: Notification actions
+      description: Use `{{ message }}` and `{{ title }}` in the action's data.
+      default: []
+      selector:
+        action: {}
+    persistent:
+      name: Also create a persistent notification
+      default: true
+      selector:
+        boolean: {}
+
+mode: single
+
+trigger_variables:
+  connected_sensor: !input connected_sensor
+triggers:
+  - trigger: template
+    value_template: "{{ states(connected_sensor) != 'True' }}"
+    for:
+      minutes: !input minutes
+
+variables:
+  persistent: !input persistent
+  minutes: !input minutes
+  title: "Robot vacuum offline"
+  message: >-
+    The robot has not been connected to the local proxy for {{ minutes }} minutes
+    (state: {{ states(connected_sensor) }}). Check the 360 S8 Local add-on log and that the
+    router still routes the robot through Home Assistant.
+
+actions:
+  - choose:
+      - conditions: "{{ persistent }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+              notification_id: s8_local_disconnected_blueprint
+  - choose: []
+    default: !input notify_actions

@@ -1,0 +1,87 @@
+blueprint:
+  name: 360 S8 – notify on a robot problem
+  description: >-
+    Sends a notification when the robot reports a problem (stuck, wheel/brush fault, lost,
+    map dropped ...). The message names the error state and the robot's last event.
+
+
+    Your notification actions can use `{{ message }}` (full text) and `{{ title }}`.
+    Example: action `notify.mobile_app_my_phone` with message `{{ message }}`.
+  domain: automation
+  source_url: https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/notify_problem.yaml
+  author: 360 S8 Local
+  homeassistant:
+    min_version: 2024.10.0
+  input:
+    problem_sensor:
+      name: Problem sensor
+      description: The robot's *Problem* binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: binary_sensor
+              device_class: problem
+    error_sensor:
+      name: Error state sensor (optional)
+      description: The robot's *Error state* sensor.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+    event_sensor:
+      name: Last event sensor (optional)
+      description: The robot's *Last event* sensor.
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: s8_local
+              domain: sensor
+    notify_actions:
+      name: Notification actions
+      description: What to do. Use `{{ message }}` and `{{ title }}` in the action's data.
+      default: []
+      selector:
+        action: {}
+    persistent:
+      name: Also create a persistent notification
+      default: false
+      selector:
+        boolean: {}
+
+mode: queued
+max: 5
+
+triggers:
+  - trigger: state
+    entity_id: !input problem_sensor
+    to: "on"
+
+variables:
+  problem_sensor: !input problem_sensor
+  error_sensor: !input error_sensor
+  event_sensor: !input event_sensor
+  persistent: !input persistent
+  title: "Robot vacuum needs attention"
+  message: >-
+    {% set alerts = state_attr(problem_sensor, 'alerts') or [] %}
+    {% set err = states(error_sensor) if error_sensor else '' %}
+    {{ alerts | join('; ') if alerts else 'Problem reported' }}
+    {%- if err not in ['', 'unknown', 'unavailable', 'None', '0'] %} (error state: {{ err }}){% endif %}
+    {%- if event_sensor and states(event_sensor) not in ['unknown', 'unavailable'] %}.
+    Last event: {{ states(event_sensor) }}{% endif %}
+
+actions:
+  - choose:
+      - conditions: "{{ persistent }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              title: "{{ title }}"
+              message: "{{ message }}"
+              notification_id: s8_local_problem_blueprint
+  - choose: []
+    default: !input notify_actions

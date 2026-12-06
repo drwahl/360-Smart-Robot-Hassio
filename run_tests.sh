@@ -17,6 +17,8 @@ bash addon/s8_local/test_s8_iptables.sh
 bash addon/s8_local/test_run_sh.sh
 python3 scripts/sync_dev_addon.py --check
 bash scripts/test_release.sh
-if python3 -c 'import yaml' 2>/dev/null; then python3 scripts/check_metadata.py
-else echo "SKIP scripts/check_metadata.py (no PyYAML; CI runs it)"; fi
+if python3 -c 'import yaml' 2>/dev/null; then python3 scripts/check_metadata.py; python3 scripts/check_blueprints.py
+else echo "SKIP scripts/check_metadata.py, scripts/check_blueprints.py (no PyYAML; CI runs them)"; fi
+if python3 -c 'import homeassistant' 2>/dev/null; then python3 scripts/validate_blueprints_ha.py
+else echo "SKIP scripts/validate_blueprints_ha.py (no homeassistant; CI installs it)"; fi
 echo ALL-TESTS-RAN

@@ -34,20 +34,31 @@ else
 fi
 
 # ---- optional iptables redirect of the robot's HTTP(S) to mitmproxy ---------
+# Rules (see /s8-iptables.sh, docs/ROUTING.md): REDIRECT robot TCP 80/443 to non-LAN
+# destinations to PROXY_PORT, ip_forward + MASQUERADE for the robot. Removed on stop.
+IPTABLES_UP=false
+# shellcheck disable=SC2317  # called from traps
+cleanup() {
+  if [ -n "${PROXY_PID:-}" ]; then kill "$PROXY_PID" 2>/dev/null || true; fi
+  if [ -n "${BRIDGE_PID:-}" ]; then kill "$BRIDGE_PID" 2>/dev/null || true; fi
+  if [ "$IPTABLES_UP" = true ]; then
+    IPTABLES_UP=false
+    if /s8-iptables.sh down; then bashio::log.info "iptables redirect removed"; fi
+  fi
+}
+trap 'cleanup; exit 0' TERM INT
+trap cleanup EXIT
+
 if bashio::config.true 'manage_iptables'; then
   ROBOT_IP="$(bashio::config 'robot_ip')"
-  INTF="$(bashio::config 'interface')"
   [ -n "$ROBOT_IP" ] || bashio::exit.nok "manage_iptables needs robot_ip"
-  [ -n "$INTF" ] || INTF="$(ip -4 route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
-  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || bashio::log.warning "could not enable ip_forward"
-  for rule in \
-    "POSTROUTING -s $ROBOT_IP -o $INTF -j MASQUERADE" \
-    "PREROUTING -s $ROBOT_IP -p tcp --dport 80 -j REDIRECT --to-port $PROXY_PORT" \
-    "PREROUTING -s $ROBOT_IP -p tcp --dport 443 -j REDIRECT --to-port $PROXY_PORT"; do
-    # shellcheck disable=SC2086
-    iptables -t nat -C $rule 2>/dev/null || iptables -t nat -A $rule
-  done
-  bashio::log.info "iptables redirect for ${ROBOT_IP} -> :${PROXY_PORT} on ${INTF}"
+  INTF=""; LAN_NET=""
+  bashio::config.has_value 'interface' && INTF="$(bashio::config 'interface')"
+  bashio::config.has_value 'lan_subnet' && LAN_NET="$(bashio::config 'lan_subnet')"
+  ROBOT_IP="$ROBOT_IP" PROXY_PORT="$PROXY_PORT" INTF="$INTF" LAN_NET="$LAN_NET" \
+    /s8-iptables.sh up || bashio::exit.nok "could not install iptables rules"
+  IPTABLES_UP=true
+  bashio::log.info "iptables redirect for ${ROBOT_IP} -> :${PROXY_PORT}"
 fi
 
 # ---- proxy ---------------------------------------------------------------
@@ -64,6 +75,9 @@ done
 # proxy addons (proxy-patches/*.py)
 export S8_BRIDGE_URL="http://127.0.0.1:${BRIDGE_PORT}"
 export AREA_SETTING_MODE="$(bashio::config 'area_setting_mode')"
+export S8_FORCE_PLAIN_PUSH="$(bashio::config.true 'force_plain_push' && echo true || echo false)"
+export S8_CLOUD_MODE="$(bashio::config 'cloud_mode')"
+export S8_CLOUD_STATE="$DATA/proxy/s8_local_cloud.json"
 
 # pushkey.txt / product_id.txt / update.json are read and written in the cwd.
 cd "$DATA/proxy"
@@ -87,16 +101,17 @@ export S8_AUTO_RESTORE_PINNED="$(b auto_restore_pinned)"
 export S8_ROOMS_LOCAL="$(b rooms_local)"
 export S8_STATUS_POLL="$(bashio::config 'status_poll')"
 export S8_PATH_POLL="$(bashio::config 'path_poll')"
+export S8_WAKE_METHOD="$(bashio::config 'wake_method')"
+export S8_SCHEDULE_WRITE_DORMANT="$(b schedule_write_dormant)"
 
 cd /opt/s8-bridge
 bashio::log.info "Starting S8 bridge on ${BRIDGE_BIND}:${BRIDGE_PORT}"
 python3 s8_bridge.py &
 BRIDGE_PID=$!
 
-trap 'kill $PROXY_PID $BRIDGE_PID 2>/dev/null' TERM INT
-# Exit (and let the supervisor restart us) when either process dies.
-wait -n "$PROXY_PID" "$BRIDGE_PID"
-rc=$?
+# Exit (and let the supervisor restart us) when either process dies; the EXIT trap stops
+# the other one and removes the iptables rules.
+rc=0
+wait -n "$PROXY_PID" "$BRIDGE_PID" || rc=$?
 bashio::log.error "a service exited (rc=${rc}); stopping add-on"
-kill "$PROXY_PID" "$BRIDGE_PID" 2>/dev/null || true
 exit "$rc"

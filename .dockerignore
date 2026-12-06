@@ -5,6 +5,7 @@
 !scripts/apply-proxy-patches.sh
 !scripts/s8_addons.py
 !addon/s8_local/run.sh
+!addon/s8_local/s8-iptables.sh
 **/__pycache__
 **/*.pyc
 **/*.sqlite3*

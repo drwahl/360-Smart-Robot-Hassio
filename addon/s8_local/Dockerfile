@@ -28,6 +28,7 @@ COPY bridge/ /tmp/s8/bridge/
 COPY proxy-patches/ /tmp/s8/proxy-patches/
 COPY scripts/apply-proxy-patches.sh scripts/s8_addons.py /tmp/s8/scripts/
 COPY addon/s8_local/run.sh /run.sh
+COPY addon/s8_local/s8-iptables.sh /s8-iptables.sh
 
 RUN set -eu; \
     /tmp/s8/scripts/apply-proxy-patches.sh /opt/cn360-proxy; \
@@ -37,7 +38,7 @@ RUN set -eu; \
     rm -f /opt/s8-bridge/test_*.py; \
     printf '%s %s\n' "${BUILD_VERSION}" "${BUILD_REF}" > /opt/s8-bridge/BUILD_INFO; \
     rm -rf /opt/cn360-proxy/.git /tmp/s8; \
-    chmod a+x /run.sh
+    chmod a+x /run.sh /s8-iptables.sh
 
 LABEL io.hass.type="addon" \
       io.hass.arch="${BUILD_ARCH}" \

@@ -42,9 +42,14 @@ options:
   area_setting_mode: local
   status_poll: 120
   path_poll: 4
+  force_plain_push: true
+  cloud_mode: "off"
+  wake_method: start_pause
+  schedule_write_dormant: false
   manage_iptables: false
   robot_ip: ""
   interface: ""
+  lan_subnet: ""
   log_level: info
 schema:
   local_proxy_ip: str
@@ -62,7 +67,12 @@ schema:
   area_setting_mode: list(local|merge|off)
   status_poll: int(10,3600)
   path_poll: float(1,60)
+  force_plain_push: bool
+  cloud_mode: list(off|fallback|local)
+  wake_method: list(start_pause|dock_stop)
+  schedule_write_dormant: bool
   manage_iptables: bool
   robot_ip: str?
   interface: str?
+  lan_subnet: str?
   log_level: list(debug|info|warning|error)

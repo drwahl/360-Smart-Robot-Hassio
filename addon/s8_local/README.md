@@ -11,12 +11,19 @@ The add-on uses the host network. The robot's traffic must reach the HA host:
 1. Policy-route the robot (`<robot IP>`) via the HA host (`<HA host IP>`) on your router,
    or make the HA host its gateway.
 2. Redirect the robot's TCP 80/443 to the proxy port (default 8080). Either enable
-   `manage_iptables` (+ `robot_ip`, optional `interface`) or add the rules yourself:
+   `manage_iptables` (+ `robot_ip`, optional `interface` / `lan_subnet`) or add the rules
+   yourself. The add-on installs (tagged `-m comment --comment s8-local`, removed again
+   when the add-on stops, re-created idempotently on start):
    ```
-   iptables -t nat -A PREROUTING -s <robot IP> -p tcp --dport 80  -j REDIRECT --to-port 8080
-   iptables -t nat -A PREROUTING -s <robot IP> -p tcp --dport 443 -j REDIRECT --to-port 8080
+   iptables -t nat -A PREROUTING -s <robot IP> ! -d <LAN subnet> -p tcp -m multiport --dports 80,443 -j REDIRECT --to-ports 8080
    iptables -t nat -A POSTROUTING -s <robot IP> -o <interface> -j MASQUERADE
+   iptables -I DOCKER-USER -s <robot IP> -j ACCEPT      # FORWARD if there is no DOCKER-USER chain
+   iptables -I DOCKER-USER -d <robot IP> -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
    ```
+   plus `net.ipv4.ip_forward=1`. Only traffic to non-LAN destinations is redirected. The
+   MASQUERADE/forward rules are only needed when the HA host is the robot's gateway
+   (DHCP fallback); see `docs/ROUTING.md`. The log shows
+   `iptables redirect for <robot IP> -> :<proxy_port>`.
 3. The robot must trust the proxy's mitmproxy CA (stored in the add-on's `/data/mitmproxy`),
    as with upstream cn360-proxy. Restart the robot once routing is in place.
 
@@ -42,7 +49,14 @@ local control, loopback only), 8787 (bridge API).
 | `area_setting_mode` | `AREA_SETTING_MODE` | local | `local`, `merge` or `off` (proxy `AreaSetting` addon). |
 | `status_poll` | `S8_STATUS_POLL` | 120 | Status poll seconds. |
 | `path_poll` | `S8_PATH_POLL` | 4 | Path poll seconds while cleaning. |
-| `manage_iptables` | – | false | Add the redirect rules above at start (needs `robot_ip`). |
+| `force_plain_push` | `S8_FORCE_PLAIN_PUSH` | true | Give the robot only plain port-80 push endpoints. |
+| `cloud_mode` | `S8_CLOUD_MODE` | off | `off`, `fallback` or `local` (proxy `LocalCloud` addon). |
+| `wake_method` | `S8_WAKE_METHOD` | start_pause | `start_pause` or `dock_stop` (*unverified*). |
+| `schedule_write_dormant` | `S8_SCHEDULE_WRITE_DORMANT` | false | Try schedule writes without waking (*unverified*). |
+| `manage_iptables` | – | false | Add the redirect rules above at start, remove them on stop (needs `robot_ip`). |
+| `robot_ip` | – | – | Robot's LAN address (DHCP reservation). |
+| `interface` | – | auto | Host interface for MASQUERADE; default: interface of the default route. |
+| `lan_subnet` | – | auto | LAN subnet excluded from the redirect; default: the interface's kernel route. |
 | `log_level` | `LOG_LEVEL_*` | info | Proxy log level. |
 
 State (SQLite, captured map files, push key, CA) is kept in the add-on's `/data` and

@@ -13,4 +13,5 @@ cd "$(dirname "$0")"
     else node "$t"; fi
   done )
 python3 -m py_compile custom_components/s8_local/*.py
+bash addon/s8_local/test_s8_iptables.sh
 echo ALL-TESTS-RAN

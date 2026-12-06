@@ -206,9 +206,89 @@ class BridgeTests(FakeProxyMixin, unittest.TestCase):
                 b.send_command('setting', 'auto_boost', {'value': False, 'auto_wake': True})
         finally:
             b._raw_send = orig; b.WAKE_TIMEOUT = old_timeout
-        self.assertEqual(sent, ['21005'])
+        self.assertEqual(sent, ['21005', '21017'])  # stop sent anyway in case it wakes later
         b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
         b.ENABLE_COMMANDS = False
+
+    def _fake_robot(self, ack_after=0.05, wake_after=0.4, honour_early_stop=True):
+        """A dormant robot on the proxy stream: acks the wake command after `ack_after` s, reports
+        itself awake after `wake_after` s, then cleans/docks unless a stop/pause arrived.
+        honour_early_stop=False: a stop that arrives before it is awake is lost (worst case)."""
+        import time as _t
+        log, robot, timers = [], {'awake': False, 'stopped': False, 't0': _t.time()}, []
+        acts = {'21005': 'sweep', '21012': 'goCharge'}
+        wakers = {('21005', 'totalClean'), ('21012', 'start')}
+
+        def later(s, fn):
+            t = threading.Timer(s, fn); timers.append(t); t.start()
+
+        def wake(info):
+            robot['awake'] = True
+            mode = ('pause' if info == '21005' else 'idle') if robot['stopped'] else acts[info]
+            b.STATE.update_status({'mode': mode, 'cleanId': NEW, 'pos': [100, 100]})
+
+        def send(info, data):
+            log.append((round(_t.time() - robot['t0'], 2), info, data, b.STATE.get_state('status').get('mode')))
+            if (info, data.get('mode') or data.get('cmd')) in wakers:
+                later(ack_after, lambda: b._resolve_reply({'data': {'cmd_response': {
+                    'infoType': info, 'result': {'message': 'ok'}}}}))
+                later(wake_after, lambda: wake(info))
+            elif data in ({'cmd': 'pause'}, {'cmd': 'stop'}):
+                if robot['awake'] or honour_early_stop:
+                    robot['stopped'] = True
+                if robot['awake'] and robot['stopped']:
+                    b.STATE.update_status({'mode': 'pause' if info == '21017' else 'idle', 'cleanId': NEW,
+                                           'pos': [100, 100]})
+        return log, send, timers
+
+    def _run_wake(self, method, **robot):
+        b.STATE.current['link'] = {'robot_connected': True}
+        b.STATE.update_status({'mode': 'dormant', 'cleanId': NEW, 'pos': [100, 100]})
+        log, send, timers = self._fake_robot(**robot)
+        orig, old_method, old_settle = b._raw_send, b.WAKE_METHOD, b.WAKE_SETTLE
+        b._raw_send, b.WAKE_METHOD, b.WAKE_SETTLE = send, method, 3
+        try:
+            took = b.wake_robot()
+        finally:
+            b._raw_send, b.WAKE_METHOD, b.WAKE_SETTLE = orig, old_method, old_settle
+            for t in timers: t.cancel()
+        return took, log
+
+    def test_wake_stops_on_ack_start_pause(self):
+        took, log = self._run_wake('start_pause')
+        self.assertEqual([(i, d) for _, i, d, _ in log], [('21005', {'mode': 'totalClean'}), ('21017', {'cmd': 'pause'})])
+        self.assertLess(log[1][0], 0.35)            # pause went on the ack, before the robot woke (0.4 s)
+        self.assertEqual(log[1][3], 'dormant')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'pause')  # it never started cleaning
+        self.assertLess(took, 2)
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_wake_stops_on_ack_dock_stop(self):
+        took, log = self._run_wake('dock_stop')
+        self.assertEqual([(i, d) for _, i, d, _ in log], [('21012', {'cmd': 'start'}), ('21012', {'cmd': 'stop'})])
+        self.assertEqual(log[1][3], 'dormant')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'idle')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_wake_without_ack_stops_when_awake_and_retries_lost_stop(self):
+        # no ack before waking (ack slower than wake), and the robot drops the early stop
+        took, log = self._run_wake('start_pause', ack_after=2.0, wake_after=0.2, honour_early_stop=False)
+        infos = [i for _, i, _, _ in log]
+        self.assertEqual(infos[0], '21005')
+        self.assertEqual(infos[1], '21017')        # sent as soon as the robot reported itself awake
+        self.assertEqual(log[1][3], 'sweep')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'pause')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+        # robot acks first but ignores the early pause, then starts cleaning: pause is re-sent
+        took, log = self._run_wake('start_pause', ack_after=0.05, wake_after=0.3, honour_early_stop=False)
+        self.assertEqual([i for _, i, _, _ in log], ['21005', '21017', '21017'])
+        self.assertEqual(log[2][3], 'sweep')
+        self.assertEqual(b.STATE.get_state('status')['mode'], 'pause')
+        b.STATE.update_status({'mode': 'idle', 'cleanId': NEW, 'pos': [100, 100]})
+
+    def test_wake_method_env_validated(self):
+        self.assertEqual(set(b.WAKE_METHODS), {'start_pause', 'dock_stop'})
+        self.assertEqual(b.WAKE_METHOD, 'start_pause')  # default
 
     def test_zone_writes_gated_while_asleep(self):
         """Zone writes (30000) fail fast while dormant unless auto_wake; with it, the robot is woken

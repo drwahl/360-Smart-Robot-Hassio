@@ -80,6 +80,7 @@ The map card's JavaScript is registered automatically; no resource entry is need
 | `S8_PATH_POLL` | `4` | Seconds between cleaning-path polls while the robot is cleaning. |
 | `S8_AUTO_RESTORE_PINNED` | `false` | Restore the pinned home map automatically (once docked) after the robot replaces or loses its map. |
 | `S8_ROOMS_LOCAL` | `false` | Serve room names / per-room settings to the robot from the bridge (experimental, needs `S8_ENABLE_UNVERIFIED`). |
+| `S8_WAKE_METHOD` | `start_pause` | How auto-wake wakes a dormant robot: `start_pause` (start, pause as soon as the start is acked) or `dock_stop` (return-to-dock, stop on its ack; *unverified*). |
 
 ## Example dashboard
 
@@ -141,7 +142,7 @@ action:
 
 - **Never start the robot where it can't localise** (off its saved map, in an unmapped room, carried somewhere else). The S8 then builds a new map and drops the saved one, along with rooms, zones and schedules that depend on it.
 - The bridge **refuses by default**: start, zone clean and auto-wake only run when the robot is docked or its last position is inside a room of its saved map. The bridge API accepts `force: true` (e.g. `vacuum.send_command` with `command: start`, `params: {force: true}`) to override; use it only when you know the robot is somewhere it can localise. Return to dock is always allowed.
-- Auto-wake (off by default) wakes a dormant robot with start then pause, so it may move briefly.
+- Auto-wake (off by default) wakes a dormant robot with start then pause (or dock then stop, `S8_WAKE_METHOD=dock_stop`), sent as soon as the robot acks the first command, so it may move briefly.
 - Every zone write is snapshotted first; `s8_local.undo_zone_change` restores the previous list.
 - Commands are off unless `S8_ENABLE_COMMANDS=true`; unverified ones also need `S8_ENABLE_UNVERIFIED=true`.
 

@@ -139,34 +139,67 @@ def _inside(p, poly):
     return inside
 
 
+def _wait_ack_or_awake(info_type, sent_at, deadline):
+    """Block until the robot acks `info_type` (sent at `sent_at`) or reports it is awake.
+    Returns True if it acked. Status pushes don't notify REPLY_COND, so poll in short steps."""
+    acked = lambda: REPLIES.get(info_type, (0,))[0] >= sent_at
+    with REPLY_COND:
+        while not acked() and robot_asleep() and time.time() < deadline:
+            REPLY_COND.wait(timeout=min(0.2, max(deadline - time.time(), 0)))
+        return acked()
+
+
+# How auto-wake wakes the robot. start_pause: 21005 start, pause on its ack (live-tested with a
+# fixed wait: ~30 s, robot may move briefly). dock_stop: 21012 dock, stop on its ack (untested;
+# should only turn towards the dock). Both refuse off the saved map.
+WAKE_METHODS = {
+    'start_pause': (('21005', {'mode': 'totalClean'}), ('21017', {'cmd': 'pause'})),
+    'dock_stop': (('21012', {'cmd': 'start'}), ('21012', {'cmd': 'stop'})),
+}
+WAKE_METHOD = os.environ.get('S8_WAKE_METHOD', 'start_pause').strip().lower() or 'start_pause'
+if WAKE_METHOD not in WAKE_METHODS:
+    raise SystemExit(f'S8_WAKE_METHOD must be one of {sorted(WAKE_METHODS)}')
+RESTING_MODES = ('pause', 'idle', 'charge', 'fullcharge')
+WAKE_SETTLE = 15  # s to wait for a resting mode after waking
+
+
 def wake_robot():
-    """Wake a dormant robot: start (wakes it, ~19 s) then immediately pause. The robot may
-    move briefly. Returns seconds taken; raises RobotAsleep if it does not wake in time."""
+    """Wake a dormant robot with S8_WAKE_METHOD: send the waking command, and the moment the robot
+    acks it (or reports itself awake, whichever comes first) send the stopping command, so it
+    barely moves. Returns seconds taken; raises RobotAsleep if it does not wake in time."""
     if not robot_asleep(): return 0.0
     problem = wake_safety_problem()
     if problem:
         STATE.log_event('command', f'auto-wake refused: {problem}', source='ha')
         raise RobotAsleep(f'auto-wake refused: {problem}. Starting it here could make it replace its '
                           'saved map with a new one. Wake it with a button press instead.')
+    (wake_info, wake_data), (stop_info, stop_data) = WAKE_METHODS[WAKE_METHOD]
     with WAKE_LOCK:
         if not robot_asleep(): return 0.0  # another request woke it while we waited
         t0 = time.time()
-        log.warning('auto-wake: robot dormant, sending start then pause')
-        STATE.log_event('command', 'auto-wake (start, then pause)', source='ha')
-        _raw_send('21005', {'mode': 'totalClean'})
+        log.warning('auto-wake (%s): robot dormant, sending %s', WAKE_METHOD, wake_info)
+        STATE.log_event('command', f'auto-wake ({WAKE_METHOD})', source='ha')
         deadline = t0 + WAKE_TIMEOUT
+        _raw_send(wake_info, wake_data)
+        acked = _wait_ack_or_awake(wake_info, t0, deadline)
+        if acked or not robot_asleep():
+            _raw_send(stop_info, stop_data)  # stop right away; pause/stop are answered while dormant
         while time.time() < deadline and robot_asleep():
             time.sleep(0.5)
         if robot_asleep():
+            _raw_send(stop_info, stop_data)  # in case it wakes later and acts on the queued command
             raise RobotAsleep('auto-wake failed: robot did not wake within '
                               f'{WAKE_TIMEOUT}s; press a button on it')
-        _raw_send('21017', {'cmd': 'pause'})
-        # Let the pause land and the status settle before the real command.
-        settle = time.time() + 15
-        while time.time() < settle and STATE.get_state('status').get('mode') not in ('pause', 'idle'):
-            time.sleep(0.5)
+        # Let the status settle before the real command. If the stop landed before the robot
+        # finished waking and the queued start/dock then ran anyway, send the stop once more.
+        t1 = time.time(); retried = False
+        while time.time() < t1 + WAKE_SETTLE and STATE.get_state('status').get('mode') not in RESTING_MODES:
+            if not retried and time.time() > t1 + WAKE_SETTLE / 3:
+                _raw_send(stop_info, stop_data); retried = True
+            time.sleep(0.1)
         took = time.time() - t0
-        log.warning('auto-wake: robot awake after %.1fs (mode %s)', took, STATE.get_state('status').get('mode'))
+        log.warning('auto-wake: robot awake after %.1fs (ack %s, mode %s)', took, acked,
+                    STATE.get_state('status').get('mode'))
         return took
 
 

@@ -152,11 +152,10 @@ All endpoints need `Authorization: Bearer <token>` when bound beyond loopback. R
 ## Development
 
 ```sh
-cd bridge && python3 -m unittest test_s8_zones test_s8_schedule test_s8_local test_s8_bridge
-cd custom_components/s8_local/www && node card_flow_test.js
+./run_tests.sh   # bridge, proxy-patches, card tests + integration compile check
 ```
 
-CI runs both on every push (`.github/workflows/test.yml`). Tests use synthetic data; **never commit real map captures, serial numbers, IPs, tokens or push keys**.
+CI runs it on every push (`.github/workflows/test.yml`). Tests use synthetic data; **never commit real map captures, serial numbers, IPs, tokens or push keys**.
 
 ## Limitations
 

@@ -565,6 +565,84 @@ def status_poller():
             log.debug('status poll failed: %s', e)
 
 
+# ---- live cleaning path (21011) ----------------------------------------------------
+# While the robot works, poll its path (read-only, the app does the same every few seconds),
+# fetching only new 1024-point pages. Robot round-trips never run under LOCK; robot_request
+# already serialises everything (REPLY_LOCK), so this just takes turns with other requests.
+from s8_local import ACTIVE as _ACTIVE_MODES  # noqa: E402
+from s8_path import PathTracker, downsample  # noqa: E402
+
+PATH = PathTracker()
+PATH_MODES = set(_ACTIVE_MODES) | {'pause', 'backcharge', 'goCharge', 'recharge'}
+PATH_POLL = float(os.environ.get('S8_PATH_POLL', '4'))
+CARD_PATH_POINTS = 1500
+
+
+def path_mode_active(status=None):
+    return (status or STATE.get_state('status')).get('mode') in PATH_MODES
+
+
+def _request_path_page(start):
+    return robot_request('21011', {'startPos': int(start), 'userId': '0', 'mask': 0}, timeout=15)
+
+
+def _save_runs(runs):
+    for run in runs:
+        if not run: continue
+        with LOCK: STATE.save_path_run(run)
+        log.info('cleaning path %s saved (%d points)', run['path_id'], len(run['points']))
+
+
+def path_tick(request=None):
+    """One poller step. Returns 'polled', 'finished' or 'idle'."""
+    request = request or _request_path_page
+    st = STATE.get_state('status')
+    connected = STATE.current.get('link', {}).get('robot_connected')
+    if path_mode_active(st):
+        if not connected: return 'idle'
+        try: _save_runs(PATH.poll(request, story_id=st.get('cleanId')))
+        except (ValueError, TimeoutError, OSError, RobotAsleep) as e:
+            log.debug('path poll failed: %s', e)
+        return 'polled'
+    if PATH.path_id is None: return 'idle'
+    # The run ended (docked/idle): pick up the last points, then persist and reset.
+    if connected:
+        try: _save_runs(PATH.poll(request, story_id=st.get('cleanId')))
+        except (ValueError, TimeoutError, OSError, RobotAsleep) as e:
+            log.debug('final path poll failed: %s', e)
+    _save_runs([PATH.finish()])
+    return 'finished'
+
+
+def path_poller():
+    while True:
+        # Paused runs change rarely: poll them less often.
+        paused = STATE.get_state('status').get('mode') == 'pause'
+        time.sleep(max(PATH_POLL * 4, 15) if paused else max(PATH_POLL, 1))
+        try: path_tick()
+        except Exception:  # never let the thread die
+            log.exception('path poller error')
+
+
+def path_view(max_points=None):
+    """Current run (if any), last finished run for the active map, and the robot."""
+    st = STATE.get_state('status')
+    cur = PATH.view(max_points)
+    last = STATE.last_path_run(st.get('cleanId') or None) or STATE.last_path_run()
+    if last and max_points: last['points'] = downsample(last['points'], max_points)
+    return {'active': path_mode_active(st) and cur is not None, 'current': cur, 'last': last,
+            'robot': {'pos': st.get('pos'), 'phi': st.get('phi'), 'mode': st.get('mode')}}
+
+
+def card_path():
+    """Compact path for the map card: the live run while cleaning, else the last run."""
+    v = path_view(CARD_PATH_POINTS)
+    run = v['current'] if v['current'] and v['current']['points'] else v['last']
+    if not run: return None
+    return {'path_id': run['path_id'], 'active': bool(v['active'] and run is v['current']),
+            'total': run.get('total'), 'points': run['points']}
+
+
 def socket_reader():
     """Reconnect to the proxy. Never transmit a command to the robot except the read-only
     status poll below.
@@ -664,7 +742,13 @@ class API(BaseHTTPRequestHandler):
                     'zones': labelled(m.get('cleanId'), sz.from_map(m.get('area'))),
                     'dock': dock_mm(m),  # [x, y] mm, learned from the robot's pos while charging
                     'robot': {'pos': status.get('pos'), 'phi': status.get('phi'), 'mode': status.get('mode')},
+                    'cleaning': path_mode_active(status),
+                    'path': card_path(),  # {path_id, active, total, points: [[x, y] mm]} or None
                     'snapshots': STATE.zone_snapshots(m.get('cleanId'), limit=5)})
+            if path == '/api/path':
+                q = parse_qs(urlsplit(self.path).query)
+                mx = int(q.get('max', ['0'])[0] or 0)
+                return self.reply(200, path_view(mx if mx > 0 else None))
             if path == '/api/card/floor.png':
                 m = current_zone_map()
                 return self.reply(200, render_map(m, scale=2, overlays=False), 'image/png')
@@ -816,6 +900,7 @@ def main():
         raise SystemExit('S8_TOKEN_FILE required for non-loopback binding')
     threading.Thread(target=socket_reader,daemon=True).start()
     threading.Thread(target=status_poller,daemon=True).start()
+    threading.Thread(target=path_poller,daemon=True).start()
     server=ThreadingHTTPServer((bind,int(os.environ.get('S8_PORT','8787'))),API)
     log.info('HTTP listening on %s:%s',bind,server.server_address[1])
     server.serve_forever()

@@ -17,7 +17,7 @@ from . import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = '/s8_local_static/s8-map-card.js'
-CARD_VERSION = '5'
+CARD_VERSION = '6'
 
 
 def _bridge(hass):

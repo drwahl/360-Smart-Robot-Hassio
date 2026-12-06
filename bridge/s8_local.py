@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS events (
  summary TEXT NOT NULL, detail TEXT
 );
 CREATE INDEX IF NOT EXISTS events_at ON events(at);
+-- Cleaning path of finished runs (21011), downsampled. One row per robot pathID.
+CREATE TABLE IF NOT EXISTS path_runs (
+ path_id INTEGER PRIMARY KEY, story_id TEXT, started_at REAL, ended_at REAL NOT NULL,
+ total INTEGER NOT NULL, points TEXT NOT NULL
+);
 """
 ACTIVE = {'clean', 'sweep', 'mop', 'edgeClean', 'spotClean', 'zoneClean', 'areaClean',
           'totalClean', 'appointClean', 'pointClean'}  # S8 reports 'sweep' while cleaning
@@ -424,6 +429,34 @@ class Store:
         return {'kind': 'switched', 'from': prev, 'to': cid}
 
     def update_material(self, data): self.set_state('material', data)
+
+    # ---- cleaning paths (finished runs) ------------------------------------------
+    PATH_MAX_POINTS = 5000
+    PATH_KEEP_RUNS = 30
+
+    def save_path_run(self, run):
+        """run: {path_id, story_id, started_at, ended_at, total, points}. Downsampled, capped."""
+        from s8_path import downsample
+        if not run or run.get('path_id') is None or not run.get('points'): return
+        pts = downsample(run['points'], self.PATH_MAX_POINTS)
+        self.db.execute('INSERT INTO path_runs VALUES (?,?,?,?,?,?) ON CONFLICT(path_id) DO UPDATE SET '
+                        'story_id=excluded.story_id,started_at=excluded.started_at,ended_at=excluded.ended_at,'
+                        'total=excluded.total,points=excluded.points',
+                        (int(run['path_id']), run.get('story_id'), run.get('started_at'),
+                         run.get('ended_at') or time.time(), int(run.get('total') or len(run['points'])),
+                         json.dumps(pts, separators=(',', ':'))))
+        self.db.execute('DELETE FROM path_runs WHERE path_id NOT IN '
+                        '(SELECT path_id FROM path_runs ORDER BY ended_at DESC LIMIT ?)', (self.PATH_KEEP_RUNS,))
+        self.db.commit()
+
+    def last_path_run(self, story_id=None):
+        q = 'SELECT path_id,story_id,started_at,ended_at,total,points FROM path_runs'
+        args = ()
+        if story_id is not None: q += ' WHERE story_id=?'; args = (story_id,)
+        r = self.db.execute(q + ' ORDER BY ended_at DESC LIMIT 1', args).fetchone()
+        if not r: return None
+        return {'path_id': r[0], 'story_id': r[1], 'started_at': r[2], 'ended_at': r[3],
+                'total': r[4], 'points': json.loads(r[5])}
 
     # ---- zone snapshots (undo) ----------------------------------------------
     def save_zone_snapshot(self, story_id, map_id, zones, reason=None):

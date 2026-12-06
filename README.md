@@ -14,6 +14,7 @@ Verified on a real S8 unless marked *unverified*.
 - **Vacuum entity**: start, pause/stop, resume, return to dock, live state, battery. A dormant robot is woken by start/dock.
 - **Map**: the robot's LZ4 map, rooms, zones and dock rendered as a camera entity, in the app's orientation; every map id and revision stored.
 - **Interactive map card** (`custom:s8-map-card`): rooms, no-go / mop-only zones, virtual walls, dock and robot; draw, label, delete and undo zones (admins only); zone clean by drawing boxes; room selection.
+- **Live cleaning path**: while the robot cleans (or is paused / returning) the bridge polls its path (`21011`, read-only) every `S8_PATH_POLL` s (default 4), fetching only new 1024-point pages; finished runs are kept (downsampled to ≤5000 points, last 30). `GET /api/path`; the map card draws the path and a robot marker and refreshes every 3 s while cleaning. *Unverified on a long run.*
 - **Restricted zones**: add/delete no-go, mop-only and wall zones (`s8_local.add_zone`, `delete_zone`, `undo_zone_change`). The previous zone list is snapshotted before every write.
 - **Zone clean** (`s8_local.clean_area`): clean inside up to five boxes.
 - **Robot schedules**: one switch per cleaning schedule plus a do-not-disturb switch; `s8_local.add_schedule`, `update_schedule`, `delete_schedule`, `set_do_not_disturb`. Schedules are stored on the robot. Each one keeps a stable id, so deleting one doesn't move another onto its switch.

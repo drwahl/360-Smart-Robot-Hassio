@@ -56,13 +56,9 @@ Run it as a service (e.g. systemd) on the proxy host. `GET /api/health` (no toke
 
 ### 3. Home Assistant
 
-Copy `custom_components/s8_local` to `/config/custom_components/` and restart Home Assistant. Then add the integration under **Settings → Devices & services → Add integration → 360 S8 Local** with the bridge's host and token. YAML still works and is imported into a config entry:
+Copy `custom_components/s8_local` to `/config/custom_components/` and restart Home Assistant. Then add the integration under **Settings → Devices & services → Add integration → 360 S8 Local** with the bridge's host and token. (With the add-on, the integration is discovered instead.)
 
-```yaml
-s8_local:
-  host: 192.0.2.10          # bridge LAN IP
-  token: !secret s8_local_token
-```
+The old `s8_local:` YAML block is deprecated: it is only imported when no 360 S8 Local entry exists yet, and is ignored (with a log warning) otherwise. **Remove it when you move to the add-on**, after the discovered entry is set up.
 
 The map card's JavaScript is registered automatically; no resource entry is needed.
 

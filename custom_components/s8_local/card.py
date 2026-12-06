@@ -17,7 +17,8 @@ from . import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 CARD_URL = '/s8_local_static/s8-map-card.js'
-CARD_VERSION = '6'
+STRATEGY_URL = '/s8_local_static/s8-dashboard-strategy.js'  # dashboard strategy (custom:s8-local)
+CARD_VERSION = '7'  # cache-bust for both scripts
 
 
 def _bridge(hass):
@@ -138,4 +139,5 @@ async def async_setup_card(hass):
     for cmd in (ws_card, ws_zone, ws_clean_rooms, ws_clean_areas):
         websocket_api.async_register_command(hass, cmd)
     from homeassistant.components.frontend import add_extra_js_url
-    add_extra_js_url(hass, f'{CARD_URL}?v={CARD_VERSION}')
+    for url in (CARD_URL, STRATEGY_URL):
+        add_extra_js_url(hass, f'{url}?v={CARD_VERSION}')

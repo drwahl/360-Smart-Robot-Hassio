@@ -760,6 +760,32 @@ class MapLifecycleBridgeTests(FakeProxyMixin, unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
 
+    def test_rename_map_path(self):
+        """s8_local.rename_map: HA finds the map (id, name or select label) and POSTs
+        /api/stories/<id>/name; the new name shows in /api/stories and is matched afterwards."""
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'custom_components' / 's8_local'))
+        import story_list
+        name_of = lambda: next(s['name'] for s in self.http('GET', '/api/stories?all=1')[1] if s['story_id'] == NEW)
+        write_story(OLD)
+        b.STATE.update_status({'mode': 'fullcharge', 'cleanId': NEW})
+        stories = self.http('GET', '/api/stories?all=1')[1]
+        target = story_list.find_map(stories, None)  # no map given = the map in use
+        self.assertEqual([s['story_id'] for s in target], [NEW])
+        code, r = self.http('POST', f'/api/stories/{NEW}/name', {'name': '  Upstairs  '})
+        self.assertEqual((code, r), (200, {'story_id': NEW, 'name': 'Upstairs'}))
+        self.assertEqual(name_of(), 'Upstairs')
+        stories = self.http('GET', '/api/stories?all=1')[1]
+        self.assertEqual([s['story_id'] for s in story_list.find_map(stories, 'Upstairs')], [NEW])
+        # rename again (a second service call, matched by the new name)
+        self.assertEqual(self.http('POST', f'/api/stories/{NEW}/name', {'name': 'Main floor'})[0], 200)
+        self.assertEqual(name_of(), 'Main floor')
+        # invalid: empty, too long, missing, unknown map -> 400, nothing changed
+        for body in ({'name': '   '}, {'name': 'x' * 65}, {}):
+            self.assertEqual(self.http('POST', f'/api/stories/{NEW}/name', body)[0], 400, body)
+        self.assertEqual(self.http('POST', '/api/stories/SN1-404/name', {'name': 'Nope'})[0], 400)
+        self.assertEqual(name_of(), 'Main floor')
+
     def test_pin_hide_endpoints_and_filtered_list(self):
         import time as _t
         write_story(OLD)

@@ -12,7 +12,7 @@ class S8Map(Camera):
     _attr_unique_id='360_s8_map'
     def __init__(self,coordinator:S8Coordinator):
         super().__init__()
-        self._attr_device_info=device_info()
+        self._attr_device_info=device_info(coordinator.data)
         self.coordinator=coordinator
         self.content_type='image/png'
     async def async_camera_image(self,width=None,height=None):

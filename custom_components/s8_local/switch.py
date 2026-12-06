@@ -72,7 +72,7 @@ class AutoWakeSwitch(SwitchEntity):
 
     def __init__(self, entry, coordinator):
         self.entry, self.coordinator = entry, coordinator
-        self._attr_device_info = device_info()
+        self._attr_device_info = device_info(coordinator.data)
 
     @property
     def is_on(self): return self.coordinator.auto_wake

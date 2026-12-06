@@ -112,3 +112,26 @@ async def test_yaml_import(hass, bridge: FakeBridge) -> None:
     await hass.async_block_till_done()
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1 and entries[0].state is ConfigEntryState.LOADED
+
+
+async def test_device_info(hass, bridge: FakeBridge, entry) -> None:
+    """One device per robot: manufacturer, model and the serial from the map's cleanId."""
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.s8_local.const import DEVICE_IDENTIFIER
+    from custom_components.s8_local.entity import robot_serial
+
+    from .conftest import status_payload
+    st = status_payload()
+    st['status'] = {**st['status'], 'cleanId': '360TY000000000000-1600000100'}
+    bridge.routes['/api/status'] = st
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    [device] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert (DOMAIN, DEVICE_IDENTIFIER) in device.identifiers
+    assert (device.manufacturer, device.model, device.serial_number) == (
+        '360', 'S8', '360TY000000000000')
+    assert device.name == '360 S8 robot vacuum'
+    assert robot_serial(None) is None
+    assert robot_serial({'status': {'status': {'cleanId': '../x-1'}}}) is None

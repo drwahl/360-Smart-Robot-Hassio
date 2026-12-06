@@ -74,7 +74,9 @@ rules:
     comment: "tests/ (pytest-homeassistant-custom-component): 99% of custom_components/s8_local; CI job `integration`."
 
   # Gold
-  devices: todo
+  devices:
+    status: done
+    comment: "One device per robot (entity.py device_info): name, manufacturer, model and the serial number (from the cleanId the robot reports). The robot reports no firmware version to the bridge, so sw_version is left unset."
   diagnostics: todo
   discovery-update-info:
     status: done

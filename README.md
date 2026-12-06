@@ -48,7 +48,7 @@ S8_ENABLE_COMMANDS=true \
 python3 bridge/s8_bridge.py
 ```
 
-Run it as a service (e.g. systemd) on the proxy host. It is plain HTTP; firewall port 8787 so only Home Assistant can reach it and never expose it to the Internet.
+Run it as a service (e.g. systemd) on the proxy host. `GET /api/health` (no token) reports liveness; production deploy, watchdog and fail-open are in [docs/OPERATIONS.md](docs/OPERATIONS.md). It is plain HTTP; firewall port 8787 so only Home Assistant can reach it and never expose it to the Internet.
 
 ### 3. Home Assistant
 

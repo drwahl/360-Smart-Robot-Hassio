@@ -5,6 +5,8 @@ Local control of the 360 Smart S8 robot vacuum from Home Assistant. Two parts:
 - **`bridge/`**: a small Python HTTP service that sits next to a patched [`cn360-proxy`](https://github.com/cavefire/cn360-proxy). It decodes the robot's status and map pushes, keeps maps, history, alerts and events in SQLite, and sends commands to the robot through the proxy's local-control port.
 - **`custom_components/s8_local/`**: a Home Assistant integration (plus the `custom:s8-map-card` Lovelace card) that talks only to the bridge.
 
+**User guide for the Home Assistant integration** (installation, entities, actions, examples, troubleshooting, removal): [docs/INTEGRATION.md](docs/INTEGRATION.md).
+
 After setup you get a ready-made **[dashboard](#dashboard)** (Settings → Dashboards → Add dashboard → Community dashboards → *360 S8 robot vacuum*) and one-click **[automation blueprints](#blueprints)** (problem alerts, consumables, clean when everyone leaves, robot offline, cleaning finished).
 
 The robot must be routed through the proxy (DNS or policy routing). The proxy still relays traffic to 360's cloud, so the 360 app keeps working; this is **not yet a cloud replacement** (see [Limitations](#limitations)).
@@ -13,6 +15,7 @@ The robot must be routed through the proxy (DNS or policy routing). The proxy st
 
 Verified on a real S8 unless marked *unverified*.
 
+- **Integration guide**: every entity, action (with fields and YAML examples), data updates, known limitations, troubleshooting (debug logging, diagnostics) and removal in [docs/INTEGRATION.md](docs/INTEGRATION.md).
 - **Dashboard** (`custom:s8-local` dashboard strategy, HA 2026.5+): generated from the robot's entities, no YAML; static [`docs/dashboard.yaml`](docs/dashboard.yaml) for older HA. See [Dashboard](#dashboard).
 - **Automation blueprints**: problem, consumable low, clean when everyone leaves, robot disconnected, cleaning finished, with import badges. See [Blueprints](#blueprints).
 - **Vacuum entity**: start, pause/stop, resume, return to dock, live state, battery. A dormant robot is woken by start/dock.

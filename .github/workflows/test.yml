@@ -25,13 +25,7 @@ jobs:
         run: ./run_tests.sh
       - name: Validate add-on / HACS metadata
         run: |
-          python - <<'EOF'
-          import json, yaml
-          for f in ('repository.yaml', 'addon/s8_local/config.yaml', 'addon/s8_local/build.yaml'):
-              yaml.safe_load(open(f))
-          c = yaml.safe_load(open('addon/s8_local/config.yaml'))
-          assert set(c['options']) == set(c['schema']), 'options/schema mismatch'
-          json.load(open('hacs.json')); json.load(open('custom_components/s8_local/manifest.json'))
-          EOF
+          python scripts/check_metadata.py
+          python scripts/sync_dev_addon.py --check
       - name: Proxy patches apply to pinned upstream
         run: scripts/apply-proxy-patches.sh "$RUNNER_TEMP/cn360-proxy"

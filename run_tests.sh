@@ -15,4 +15,6 @@ cd "$(dirname "$0")"
 python3 -m py_compile custom_components/s8_local/*.py
 bash addon/s8_local/test_s8_iptables.sh
 python3 scripts/sync_dev_addon.py --check
+if python3 -c 'import yaml' 2>/dev/null; then python3 scripts/check_metadata.py
+else echo "SKIP scripts/check_metadata.py (no PyYAML; CI runs it)"; fi
 echo ALL-TESTS-RAN

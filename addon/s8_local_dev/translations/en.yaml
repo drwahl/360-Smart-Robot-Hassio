@@ -1,0 +1,106 @@
+configuration:
+  local_proxy_ip:
+    name: Proxy IP advertised to the robot
+    description: >-
+      Address of this Home Assistant host as the robot sees it (the proxy hands it to the
+      robot as its push server). Leave empty to use the address of the default-route interface.
+  robot_port:
+    name: Robot push port
+    description: >-
+      Local TCP port for the robot's push connection (default 80). Must be free on the host;
+      the proxy advertises it to the robot.
+  proxy_port:
+    name: mitmproxy port
+    description: >-
+      Port of the transparent mitmproxy listener (default 8080). The robot's TCP 80/443 is
+      redirected here.
+  block_update:
+    name: Block firmware updates
+    description: Answer the robot's firmware update checks with "no update" (recommended).
+  bridge_bind:
+    name: Bridge listen address
+    description: >-
+      Address the S8 bridge API listens on. 127.0.0.1 is enough for the integration on this
+      host. Any other address requires a bridge token.
+  bridge_port:
+    name: Bridge port
+    description: Port of the S8 bridge API (default 8787; the integration expects 8787).
+  bridge_token:
+    name: Bridge token
+    description: >-
+      Bearer token for the bridge API. Required when the bridge listens beyond loopback;
+      enter the same value in the integration.
+  enable_commands:
+    name: Enable robot commands
+    description: >-
+      Allow start, dock, zone/room cleaning and settings writes. Off = read-only (status,
+      maps, history). Turn on only after the add-on is receiving the robot's data.
+  enable_unverified:
+    name: Enable unverified commands
+    description: >-
+      Also allow commands that have not been verified on a real S8 yet. Only for testing
+      while you watch the robot.
+  enable_map_restore:
+    name: Enable map restore
+    description: Allow restoring a saved multi-floor map to the robot (writes the robot's map).
+  auto_restore_pinned:
+    name: Auto-restore pinned map
+    description: Automatically restore the pinned home map when the robot loses it.
+  rooms_local:
+    name: Local room settings
+    description: Serve room settings from the bridge instead of 360's cloud (experimental).
+  area_setting_mode:
+    name: Area settings mode
+    description: >-
+      How the proxy answers the robot's area-setting requests: local (from the bridge),
+      merge (cloud answer merged with local edits) or off (cloud only).
+  status_poll:
+    name: Status poll interval
+    description: Seconds between status polls of the robot (10-3600).
+  path_poll:
+    name: Path poll interval
+    description: Seconds between cleaning-path polls while the robot is cleaning (1-60).
+  force_plain_push:
+    name: Force plain push
+    description: >-
+      Give the robot only plain port-80 push endpoints and relay non-TLS push on 443
+      locally (S8_FORCE_PLAIN_PUSH). Keep on; it keeps local control working after reboots.
+  cloud_mode:
+    name: Cloud mode
+    description: >-
+      off = relay registration to 360's cloud; fallback = answer locally only when the cloud
+      fails; local = never contact 360 for registration (S8_CLOUD_MODE).
+  wake_method:
+    name: Wake method
+    description: >-
+      How auto-wake wakes a dormant robot: start_pause (start, then pause at once; the robot
+      may move briefly) or dock_stop (return-to-dock then stop; unverified).
+  schedule_write_dormant:
+    name: Schedule writes while dormant
+    description: >-
+      Try schedule writes without waking the robot first, falling back to auto-wake
+      (unverified).
+  manage_iptables:
+    name: Manage iptables redirect
+    description: >-
+      Install the iptables rules that send the robot's TCP 80/443 (to non-LAN destinations)
+      to the proxy port, plus forwarding/NAT for the robot. Removed when the add-on stops.
+      Needs the robot IP. Your router must still route the robot to this host.
+  robot_ip:
+    name: Robot IP
+    description: The robot's LAN address (give it a DHCP reservation). Required for the iptables redirect.
+  interface:
+    name: Network interface
+    description: >-
+      Host interface used for the robot's NAT. Leave empty for the interface of the default route.
+  lan_subnet:
+    name: LAN subnet
+    description: >-
+      Subnet excluded from the redirect, in CIDR form (for example 192.0.2.0/24). Leave empty
+      to use the subnet of the network interface.
+  log_level:
+    name: Log level
+    description: Proxy log level.
+network:
+  8080/tcp: mitmproxy transparent listener (robot HTTP/HTTPS)
+  8787/tcp: S8 bridge API (Home Assistant integration)

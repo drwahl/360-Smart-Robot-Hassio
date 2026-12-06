@@ -174,11 +174,21 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Create release
+        with:
+          fetch-depth: 0
+      # HACS offers an integration update (and asks for an HA restart) for every GitHub
+      # release. The add-on store only needs the tag + images, so a release that doesn't
+      # change the integration gets no GitHub release.
+      - name: Create release (only if the integration changed)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then echo "release $TAG exists"; exit 0; fi
+          # scripts/release.sh bumps manifest.json only when the integration changed.
+          mv="$(python -c "import json; print(json.load(open('custom_components/s8_local/manifest.json'))['version'])")"
+          if [ "$mv" != "${TAG#v}" ]; then
+            echo "integration unchanged (manifest $mv): no GitHub release (add-on only)"; exit 0
+          fi
           gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes

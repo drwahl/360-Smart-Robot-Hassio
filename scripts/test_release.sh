@@ -27,4 +27,18 @@ grep -q "\"version\": \"$next\"" custom_components/s8_local/manifest.json || fai
 git merge-base --is-ancestor main stable || fail "main not merged into stable"
 [ "$(git show stable:addon/s8_local/config.yaml | sed -n -E 's/^version: *"?([^"]*)"?.*/\1/p')" = "$next" ] || fail "stable version"
 if scripts/release.sh "$next" >/dev/null 2>&1; then fail "existing tag accepted"; fi
+# add-on-only release: integration unchanged since v$next -> manifest stays at $next
+echo "# addon change" >> addon/s8_local/DOCS.md && python3 scripts/sync_dev_addon.py >/dev/null
+git commit -qam "addon only"
+n2="$a.$b.$((c + 2))"
+out="$(scripts/release.sh "$n2")"
+case "$out" in *"add-on only release"*) ;; *) fail "addon-only not detected: $out" ;; esac
+grep -q "\"version\": \"$next\"" custom_components/s8_local/manifest.json || fail "manifest bumped on addon-only release"
+grep -q "^version: \"$n2\"" addon/s8_local/config.yaml || fail "addon version on addon-only release"
+# integration change -> manifest bumped
+echo "# x" >> custom_components/s8_local/const_test_marker.py && git add -A && git commit -qm "integration"
+n3="$a.$b.$((c + 3))"
+out="$(scripts/release.sh "$n3")"
+case "$out" in *"integration changed"*) ;; *) fail "integration change not detected: $out" ;; esac
+grep -q "\"version\": \"$n3\"" custom_components/s8_local/manifest.json || fail "manifest not bumped on integration change"
 echo "release.sh tests: OK"

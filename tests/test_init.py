@@ -112,6 +112,16 @@ async def test_yaml_import(hass, bridge: FakeBridge) -> None:
     await hass.async_block_till_done()
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1 and entries[0].state is ConfigEntryState.LOADED
+    # Deprecated YAML -> repair issue asking the user to remove the block.
+    from homeassistant.helpers import issue_registry as ir
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, 'deprecated_yaml')
+    assert issue is not None and issue.translation_key == 'deprecated_yaml'
+    assert issue.severity is ir.IssueSeverity.WARNING and not issue.is_fixable
+
+
+async def test_no_yaml_no_issue(hass, loaded) -> None:
+    from homeassistant.helpers import issue_registry as ir
+    assert ir.async_get(hass).async_get_issue(DOMAIN, 'deprecated_yaml') is None
 
 
 async def test_device_info(hass, bridge: FakeBridge, entry) -> None:

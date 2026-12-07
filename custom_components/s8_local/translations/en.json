@@ -262,5 +262,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "deprecated_yaml": {
+      "title": "The `s8_local:` YAML configuration is deprecated",
+      "description": "The `s8_local:` block in configuration.yaml is no longer used: the 360 S8 Local integration is configured in the UI (the add-on is discovered automatically, or add it under Settings → Devices & services). Any existing setup has already been imported.\n\nRemove the `s8_local:` block from configuration.yaml and restart Home Assistant to fix this issue."
+    }
   }
 }

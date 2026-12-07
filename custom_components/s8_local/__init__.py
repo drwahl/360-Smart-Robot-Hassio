@@ -12,6 +12,7 @@ from homeassistant.const import CONF_HOST, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import CONF_AUTO_WAKE, CONF_TOKEN, DOMAIN, LOGGER
@@ -32,6 +33,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     if DOMAIN in config:
         LOGGER.warning('The `s8_local:` block in configuration.yaml is deprecated and ignored '
                        'once the integration is set up in the UI (add-on discovery); remove it.')
+        # Repair issue: the user removes the block (it re-appears on every start while present).
+        ir.async_create_issue(hass, DOMAIN, 'deprecated_yaml', is_fixable=False,
+                              is_persistent=False, severity=ir.IssueSeverity.WARNING,
+                              translation_key='deprecated_yaml',
+                              learn_more_url='https://github.com/drwahl/360-Smart-Robot-Hassio'
+                                             '#3-home-assistant')
         hass.async_create_task(hass.config_entries.flow.async_init(
             DOMAIN, context={'source': SOURCE_IMPORT}, data=dict(config[DOMAIN])))
     return True

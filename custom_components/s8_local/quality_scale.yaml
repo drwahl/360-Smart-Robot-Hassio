@@ -105,7 +105,9 @@ rules:
   reconfiguration-flow:
     status: done
     comment: "reconfigure step changes host/port/token (empty token keeps the current one), verifies them against the bridge and reloads; a manual entry's unique id follows the new host:port, another configured bridge aborts."
-  repair-issues: todo
+  repair-issues:
+    status: done
+    comment: "A deprecated `s8_local:` YAML block raises the deprecated_yaml repair issue (translated; the user removes the block). Other failures are handled by reauth (token) or are not user-fixable."
   stale-devices:
     status: exempt
     comment: "One static device (the robot) per config entry; it is removed with the entry."

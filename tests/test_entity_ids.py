@@ -64,3 +64,18 @@ async def test_device_classes_and_units(hass, loaded) -> None:
     assert st('sensor.360_s8_robot_vacuum_last_clean')['device_class'] == 'timestamp'
     assert st('button.360_s8_robot_vacuum_restart_robot')['device_class'] == 'restart'
     assert st('binary_sensor.360_s8_robot_vacuum_problem')['device_class'] == 'problem'
+
+
+async def test_entity_categories_and_disabled_defaults(hass, loaded) -> None:
+    """entity-category / entity-disabled-by-default as documented in docs/INTEGRATION.md."""
+    reg = er.async_get(hass)
+    entries = {e.unique_id: e for e in er.async_entries_for_config_entry(reg, loaded.entry_id)}
+    diagnostic = {'360_s8_mode', '360_s8_suction', '360_s8_water', '360_s8_last_error',
+                  '360_s8_saved_floors', '360_s8_robot_online', '360_s8_last_event', '360_s8_zones'}
+    config = {'360_s8_auto_wake', '360_s8_do_not_disturb', '360_s8_schedule_a1', '360_s8_setting_volume',
+              '360_s8_button_reboot'} | {u for u in entries if u.startswith(('360_s8_setting_',
+                                                                               '360_s8_button_reset_'))}
+    assert {u for u, e in entries.items() if e.entity_category == 'diagnostic'} == diagnostic
+    assert {u for u, e in entries.items() if e.entity_category == 'config'} == config
+    assert {u for u, e in entries.items() if e.disabled_by} == {
+        '360_s8_suction', '360_s8_water', '360_s8_saved_floors'}

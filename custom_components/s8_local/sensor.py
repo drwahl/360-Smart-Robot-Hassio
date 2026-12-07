@@ -1,6 +1,6 @@
 """S8 sensors (status, consumables, multi-story map, last clean)."""
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
-from homeassistant.const import PERCENTAGE, UnitOfArea, UnitOfTime
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfArea, UnitOfTime
 from .coordinator import S8ConfigEntry, S8Coordinator
 from .entity import S8Entity
 
@@ -26,6 +26,11 @@ FIELDS = [
 ]
 # Consumable key (bridge /api/materials, unique_id) -> translation_key. The English names
 # keep the old object ids (..._mainbrush_remaining, not ..._main_brush_remaining).
+# Raw/technical values: diagnostic. The vacuum entity already shows activity and fan speed.
+DIAGNOSTIC = {'mode','suction','water','last_error','saved_floors','robot_online'}
+# Rarely used (the vacuum's fan_speed attribute / the select's options cover them): disabled
+# for new installs; existing installs keep their current enabled state.
+DISABLED_BY_DEFAULT = {'suction','water','saved_floors'}
 MATERIALS = {'filter':'filter_remaining','mainBrush':'main_brush_remaining',
              'sideBrush':'side_brush_remaining','sensor':'sensor_remaining'}
 
@@ -39,6 +44,8 @@ class S8Sensor(S8Entity[S8Coordinator],SensorEntity):
             (self._attr_device_class,self._attr_state_class,self._attr_native_unit_of_measurement,
              suggested)=measure
             if suggested: self._attr_suggested_unit_of_measurement=suggested
+        if key in DIAGNOSTIC: self._attr_entity_category=EntityCategory.DIAGNOSTIC
+        if key in DISABLED_BY_DEFAULT: self._attr_entity_registry_enabled_default=False
     @property
     def native_value(self):
         d=self.coordinator.data
@@ -79,6 +86,7 @@ class Events(S8Entity[S8Coordinator],SensorEntity):
     """Latest robot event (mode/map changes, notices, commands from HA or the 360 app).
     The last 25 are in the `events` attribute; the bridge keeps 30 days at /api/events."""
     _attr_translation_key='last_event'
+    _attr_entity_category=EntityCategory.DIAGNOSTIC
     _attr_unique_id='360_s8_last_event'
     def _ev(self): return self.coordinator.data.get('events') or []
     @property
@@ -95,6 +103,7 @@ class Zones(S8Entity[S8Coordinator],SensorEntity):
     """Number of no-go zones / mop-only zones / virtual walls; the list (with ids for
     s8_local.delete_zone) and recent undo snapshots are attributes."""
     _attr_translation_key='restricted_zones'
+    _attr_entity_category=EntityCategory.DIAGNOSTIC
     _attr_unique_id='360_s8_zones'
     def _z(self): return self.coordinator.data.get('zones') or {}
     @property

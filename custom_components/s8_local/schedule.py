@@ -1,6 +1,7 @@
 """Robot schedules (stored on the robot): one switch per cleaning schedule + DND switch.
 (ScheduleCoordinator lives in coordinator.py.)"""
 from homeassistant.components.switch import SwitchEntity
+from homeassistant.const import EntityCategory
 from homeassistant.exceptions import ServiceValidationError
 from .const import DOMAIN
 from .coordinator import ScheduleCoordinator
@@ -28,6 +29,7 @@ class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     """Enable/disable one robot schedule. Identity is the bridge's stable schedule id, so deleting
     an earlier schedule doesn't move this switch onto another entry."""
     _attr_translation_key = 'schedule'
+    _attr_entity_category = EntityCategory.CONFIG
 
     def __init__(self, coordinator, key):
         super().__init__(coordinator)
@@ -75,6 +77,7 @@ class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
 class DndSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     _attr_unique_id = '360_s8_do_not_disturb'
     _attr_translation_key = 'do_not_disturb'
+    _attr_entity_category = EntityCategory.CONFIG
 
     def _entry(self):
         return next((e for e in (self.coordinator.data or {}).get('entries') or []

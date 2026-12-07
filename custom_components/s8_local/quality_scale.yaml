@@ -120,11 +120,15 @@ rules:
   dynamic-devices:
     status: exempt
     comment: "One static device (the robot) per config entry; no devices appear later."
-  entity-category: todo
+  entity-category:
+    status: done
+    comment: "config: setting switches, voice volume, auto-wake, schedule and do-not-disturb switches, reset/restart buttons. diagnostic: mode, suction, water level, error state, saved map count, robot connected, restricted zones, last event. Vacuum, map, battery, consumables, last clean, problem/asleep, map select and clean actions are primary."
   entity-device-class:
     status: done
     comment: "battery (%), duration (clean time, s shown as min), area (clean area, m²) and timestamp (last clean) sensors with state classes; consumables % measurement; problem binary sensor; restart button. Mode, suction, water, error code, map name/count and connection have no matching device class."
-  entity-disabled-by-default: todo
+  entity-disabled-by-default:
+    status: done
+    comment: "Suction and water level (raw codes; fan speed is on the vacuum) and saved map count (the map select lists the maps) are disabled by default for new installs. Everything else is used by the dashboard, blueprints or is the primary state."
   entity-translations:
     status: done
     comment: "Every entity has a translation_key with its name in strings.json/translations/en.json (the vacuum uses the device name, name=None). Schedule and do-not-disturb switches keep names built from the robot's data (time/days). tests/test_entity_ids.py pins the fresh-install entity ids."

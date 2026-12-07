@@ -40,6 +40,8 @@ robot ──(TCP 80/443, routed by your router)──► 360 S8 Local add-on ─
 
 ## Supported devices
 
+Requires **Home Assistant 2026.10 or newer** (the integration uses the `probatio` schema library shipped since 2026.10).
+
 Known to work:
 
 - **360 Smart S8** robot vacuum (360 product id `60008`). Every feature not marked

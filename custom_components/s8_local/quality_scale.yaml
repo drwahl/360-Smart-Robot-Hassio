@@ -14,7 +14,7 @@ rules:
     comment: "coordinator.py (S8Coordinator, ScheduleCoordinator) and entity.py (S8Entity base)."
   config-flow-test-coverage:
     status: done
-    comment: "tests/test_config_flow.py covers config_flow.py 100% (user, errors, hassio + confirm, takeover, import abort, reauth)."
+    comment: "tests/test_config_flow.py covers config_flow.py 100% (user, errors, hassio + confirm, takeover, import abort, reauth, reconfigure)."
   config-flow:
     status: done
     comment: "User step uses data_description; host/port/token in data, auto_wake in options."
@@ -102,7 +102,9 @@ rules:
   entity-translations: todo
   exception-translations: todo
   icon-translations: todo
-  reconfiguration-flow: todo
+  reconfiguration-flow:
+    status: done
+    comment: "reconfigure step changes host/port/token (empty token keeps the current one), verifies them against the bridge and reloads; a manual entry's unique id follows the new host:port, another configured bridge aborts."
   repair-issues: todo
   stale-devices:
     status: exempt

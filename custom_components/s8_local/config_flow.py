@@ -99,6 +99,34 @@ class S8ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id='hassio_confirm', errors=errors,
             description_placeholders={'addon': self._addon_name})
 
+    async def async_step_reconfigure(self, user_input=None):
+        """Change host, port or token of an existing entry (bridge moved, port or token changed)."""
+        errors = {}
+        entry = self._get_reconfigure_entry()
+        if user_input is not None:
+            host = user_input[CONF_HOST].strip()
+            port = int(user_input[CONF_PORT])
+            token = (user_input.get(CONF_TOKEN) or '').strip() or entry.data[CONF_TOKEN]
+            if not (error := await self._check(host, port, token)):
+                unique_id = entry.unique_id
+                if unique_id != ADDON_UNIQUE_ID:  # manual entries are keyed by host[:port]
+                    unique_id = host if port == DEFAULT_PORT else f'{host}:{port}'
+                    if unique_id != entry.unique_id:
+                        await self.async_set_unique_id(unique_id)
+                        self._abort_if_unique_id_configured()
+                return self.async_update_reload_and_abort(
+                    entry, unique_id=unique_id,
+                    data_updates={CONF_HOST: host, CONF_PORT: port, CONF_TOKEN: token})
+            errors['base'] = error
+        # The token is never shown; leave it empty to keep the current one.
+        current = {CONF_HOST: entry.data[CONF_HOST], CONF_PORT: entry_port(entry.data),
+                   **(user_input or {})}
+        return self.async_show_form(step_id='reconfigure', errors=errors, data_schema=vol.Schema({
+            vol.Required(CONF_HOST, default=current[CONF_HOST]): str,
+            vol.Required(CONF_PORT, default=current[CONF_PORT]):
+                vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
+            vol.Optional(CONF_TOKEN): str}))
+
     async def async_step_reauth(self, entry_data):
         """The bridge rejected the stored token (401/403): ask for the current one."""
         return await self.async_step_reauth_confirm()

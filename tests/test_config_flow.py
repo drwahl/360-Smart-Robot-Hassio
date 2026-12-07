@@ -1,4 +1,4 @@
-"""Config flow: user, errors, Supervisor discovery (+confirm, takeover), YAML import, reauth."""
+"""Config flow: user, errors, Supervisor discovery (+confirm, takeover), YAML import, reauth, reconfigure."""
 from __future__ import annotations
 
 from unittest.mock import patch
@@ -172,3 +172,53 @@ async def test_reauth(hass, bridge: FakeBridge, entry) -> None:
                                                             {'token': ' new-token '})
     assert result['type'] is FlowResultType.ABORT and result['reason'] == 'reauth_successful'
     assert entry.data['token'] == 'new-token'
+
+
+async def test_reconfigure(hass, aioclient_mock, entry) -> None:
+    """New host/port validated with the kept token; manual entry's unique id follows the host."""
+    entry.add_to_hass(hass)
+    aioclient_mock.get('http://192.0.2.20:8788/api/status', status=401)
+    result = await entry.start_reconfigure_flow(hass)
+    assert result['type'] is FlowResultType.FORM and result['step_id'] == 'reconfigure'
+
+    new = {'host': ' 192.0.2.20 ', 'port': 8788}
+    result = await hass.config_entries.flow.async_configure(result['flow_id'], new)
+    assert result['errors'] == {'base': 'invalid_auth'}
+    aioclient_mock.clear_requests()
+    aioclient_mock.get('http://192.0.2.20:8788/api/status', json={})
+    result = await hass.config_entries.flow.async_configure(result['flow_id'], new)
+    assert result['type'] is FlowResultType.ABORT and result['reason'] == 'reconfigure_successful'
+    assert aioclient_mock.mock_calls[-1][3]['Authorization'] == 'Bearer ' + TOKEN
+    assert dict(entry.data) == {'host': '192.0.2.20', 'port': 8788, 'token': TOKEN}
+    assert entry.unique_id == '192.0.2.20:8788'
+
+
+async def test_reconfigure_token_and_addon_entry(hass, bridge: FakeBridge) -> None:
+    """The add-on's entry keeps its unique id; a new token replaces the stored one."""
+    entry = MockConfigEntry(domain=DOMAIN, data={'host': HOST, 'token': 'old'},
+                            unique_id=ADDON_UNIQUE_ID)
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    bridge.fail = True
+    result = await hass.config_entries.flow.async_configure(
+        result['flow_id'], {'host': HOST, 'port': PORT, 'token': 'new'})
+    assert result['errors'] == {'base': 'cannot_connect'}
+    bridge.fail = False
+    result = await hass.config_entries.flow.async_configure(
+        result['flow_id'], {'host': HOST, 'port': PORT, 'token': ' new '})
+    assert result['reason'] == 'reconfigure_successful'
+    assert dict(entry.data) == {'host': HOST, 'port': PORT, 'token': 'new'}
+    assert entry.unique_id == ADDON_UNIQUE_ID
+
+
+async def test_reconfigure_to_other_configured_bridge(hass, bridge: FakeBridge, entry) -> None:
+    entry.add_to_hass(hass)
+    MockConfigEntry(domain=DOMAIN, data={'host': '192.0.2.30', 'token': 't'},
+                    unique_id='192.0.2.30').add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    with patch('custom_components.s8_local.config_flow.S8ConfigFlow._check', return_value=None):
+        result = await hass.config_entries.flow.async_configure(
+            result['flow_id'], {'host': '192.0.2.30', 'port': 8787})
+    assert result['type'] is FlowResultType.ABORT and result['reason'] == 'already_configured'
+    assert entry.data['host'] == HOST

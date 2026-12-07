@@ -1,28 +1,38 @@
 """Robot schedules (stored on the robot): one switch per cleaning schedule + DND switch.
 (ScheduleCoordinator lives in coordinator.py.)"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
+from homeassistant.core import CALLBACK_TYPE
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import DOMAIN
 from .coordinator import ScheduleCoordinator
 from .entity import S8Entity
 
 
-def label(e):
+Schedule = dict[str, Any]
+
+
+def label(e: Schedule) -> str:
     if e['type'] == 'do_not_disturb': return f"Do not disturb {e['start']}–{e['end']}"
     if e['type'] == 'once':
-        from datetime import datetime
         return 'Schedule once ' + datetime.fromtimestamp(e['at']).strftime('%Y-%m-%d %H:%M')
-    days = e['days']
+    days: list[str] = e['days']
     d = 'daily' if len(days) == 7 else ('weekdays' if days == ['mon','tue','wed','thu','fri'] else
                                         ('weekends' if days == ['sun','sat'] else ','.join(days)))
     return f"Schedule {e['time']} {d}"
 
 
-def schedule_key(e, slot):
+def schedule_key(e: Schedule, slot: int) -> str:
     """Stable key from the bridge (`id`, kept across edits of other entries); slot as a fallback
     for an older bridge without ids."""
-    return e.get('id') or str(slot)
+    return str(e.get('id') or slot)
 
 
 class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
@@ -31,47 +41,47 @@ class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     _attr_translation_key = 'schedule'
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(self, coordinator, key):
+    def __init__(self, coordinator: ScheduleCoordinator, key: str) -> None:
         super().__init__(coordinator)
         self.key = key
         self._attr_unique_id = f'360_s8_schedule_{key}'
 
-    def _cleaning(self):
-        entries = (self.coordinator.data or {}).get('entries') or []
+    def _cleaning(self) -> list[Schedule]:
+        entries: list[Schedule] = (self.coordinator.data or {}).get('entries') or []
         return [e for e in entries if e['type'] != 'do_not_disturb']
 
-    def _entry(self):
+    def _entry(self) -> Schedule | None:
         return next((e for n, e in enumerate(self._cleaning()) if schedule_key(e, n) == self.key), None)
 
-    def _number(self):
+    def _number(self) -> int | None:
         """1-based number used by the update/delete services (position among cleaning schedules)."""
         return next((n + 1 for n, e in enumerate(self._cleaning()) if schedule_key(e, n) == self.key), None)
 
     @property
-    def available(self):
+    def available(self) -> bool:
         return super().available and self._entry() is not None
 
     @property
-    def name(self):
+    def name(self) -> str:
         e = self._entry()
         return label(e) if e else 'Schedule'
 
     @property
-    def is_on(self):
+    def is_on(self) -> bool:
         e = self._entry(); return bool(e and e['enabled'])
 
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, Any]:
         e = self._entry()
         return dict(e, number=self._number()) if e else {}
 
-    async def _set(self, on):
+    async def _set(self, on: bool) -> None:
         e = self._entry()
         if not e: raise ServiceValidationError(translation_domain=DOMAIN, translation_key='schedule_gone')
         await self.coordinator.change(f"/api/schedule/{e['index']}/update", {'enabled': on})
 
-    async def async_turn_on(self, **kw): await self._set(True)
-    async def async_turn_off(self, **kw): await self._set(False)
+    async def async_turn_on(self, **kw: Any) -> None: await self._set(True)
+    async def async_turn_off(self, **kw: Any) -> None: await self._set(False)
 
 
 class DndSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
@@ -79,46 +89,46 @@ class DndSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     _attr_translation_key = 'do_not_disturb'
     _attr_entity_category = EntityCategory.CONFIG
 
-    def _entry(self):
+    def _entry(self) -> Schedule | None:
         return next((e for e in (self.coordinator.data or {}).get('entries') or []
                      if e['type'] == 'do_not_disturb'), None)
 
     @property
-    def available(self): return super().available and self._entry() is not None
+    def available(self) -> bool: return super().available and self._entry() is not None
 
     @property
-    def name(self):
+    def name(self) -> str:
         e = self._entry(); return label(e) if e else 'Do not disturb'
 
     @property
-    def is_on(self):
+    def is_on(self) -> bool:
         e = self._entry(); return bool(e and e['enabled'])
 
     @property
-    def extra_state_attributes(self): return dict(self._entry() or {})
+    def extra_state_attributes(self) -> dict[str, Any]: return dict(self._entry() or {})
 
-    async def async_turn_on(self, **kw): await self.coordinator.change('/api/schedule/dnd', {'enabled': True})
-    async def async_turn_off(self, **kw): await self.coordinator.change('/api/schedule/dnd', {'enabled': False})
+    async def async_turn_on(self, **kw: Any) -> None: await self.coordinator.change('/api/schedule/dnd', {'enabled': True})
+    async def async_turn_off(self, **kw: Any) -> None: await self.coordinator.change('/api/schedule/dnd', {'enabled': False})
 
 
 MAX_SLOTS = 10
 OLD_SLOT_ID = '360_s8_schedule_{}'  # pre-0.3 unique_id: position among cleaning schedules
 
 
-def setup_dynamic(sched, async_add_entities):
+def setup_dynamic(sched: ScheduleCoordinator,
+                  async_add_entities: AddConfigEntryEntitiesCallback) -> CALLBACK_TYPE:
     """Add a switch for each cleaning schedule as it appears (keyed by the bridge's stable id),
     and drop the switch of a schedule deleted on the robot."""
-    from homeassistant.helpers import entity_registry as er
     reg = er.async_get(sched.hass)
-    added: dict = {}  # key -> ScheduleSwitch
+    added: dict[str, ScheduleSwitch] = {}  # key -> ScheduleSwitch
     migrated = [False]
 
-    def _keys():
-        entries = (sched.data or {}).get('entries') or []
+    def _keys() -> tuple[list[str], bool]:
+        entries: list[Schedule] = (sched.data or {}).get('entries') or []
         cleaning = [e for e in entries if e['type'] != 'do_not_disturb'][:MAX_SLOTS]
         return [schedule_key(e, n) for n, e in enumerate(cleaning)], all(e.get('id') for e in cleaning)
 
-    def _migrate(keys):
+    def _migrate(keys: list[str]) -> None:
         """Move entities from the old slot-based unique_ids onto the stable ids once, keeping
         their entity_id and history."""
         for n, key in enumerate(keys):
@@ -128,11 +138,11 @@ def setup_dynamic(sched, async_add_entities):
                 reg.async_update_entity(old, new_unique_id=new_uid)
         migrated[0] = True
 
-    def _sync():
+    def _sync() -> None:
         if not sched.data: return
         keys, stable = _keys()
         if stable and not migrated[0]: _migrate(keys)
-        new = [ScheduleSwitch(sched, k) for k in keys if k not in added]
+        new: list[ScheduleSwitch] = [ScheduleSwitch(sched, k) for k in keys if k not in added]
         added.update((s.key, s) for s in new)
         if new: async_add_entities(new)
         # A schedule gone from a fresh read was deleted (from HA or the app): remove its switch.

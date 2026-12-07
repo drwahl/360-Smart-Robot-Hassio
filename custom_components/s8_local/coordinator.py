@@ -47,8 +47,9 @@ def async_get_data(hass: HomeAssistant, config_entry_id: str | None = None) -> S
         if entry.state is not ConfigEntryState.LOADED:
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key='entry_not_loaded',
                                          translation_placeholders={'title': entry.title})
-        return entry.runtime_data
-    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        data: S8Data = entry.runtime_data
+        return data
+    entries: list[S8ConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key='not_loaded')
     if len(entries) > 1:
@@ -81,12 +82,21 @@ class S8Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.auto_wake = auto_wake
         self._robot_connected: bool | None = None
 
-    async def get(self, path: str, as_bytes: bool = False, timeout: float = 10) -> Any:
+    async def get(self, path: str, timeout: float = 10) -> Any:
+        """GET JSON from the bridge (the decoded body: dict or list, shape per endpoint)."""
         session = async_get_clientsession(self.hass)
         async with session.get(self.base + path, headers=self.headers,
                                timeout=aiohttp.ClientTimeout(total=timeout)) as response:
             response.raise_for_status()
-            return await response.read() if as_bytes else await response.json()
+            return await response.json()
+
+    async def get_bytes(self, path: str, timeout: float = 10) -> bytes:
+        """GET a binary body (map images) from the bridge."""
+        session = async_get_clientsession(self.hass)
+        async with session.get(self.base + path, headers=self.headers,
+                               timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+            response.raise_for_status()
+            return await response.read()
 
     async def post(self, path: str, body: Any = None, timeout: float = 15) -> Any:
         """POST to the bridge; raises aiohttp errors (ClientResponseError carries the bridge's
@@ -100,9 +110,9 @@ class S8Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                                 timeout=aiohttp.ClientTimeout(total=timeout)) as response:
             if response.status >= 400:
                 try:
-                    msg = (await response.json()).get('error') or response.reason
+                    msg = str((await response.json()).get('error') or response.reason or '')
                 except (aiohttp.ContentTypeError, ValueError, AttributeError):
-                    msg = response.reason
+                    msg = response.reason or ''
                 raise aiohttp.ClientResponseError(response.request_info, response.history,
                                                   status=response.status, message=msg)
             return await response.json()
@@ -178,12 +188,12 @@ class S8Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         while True:
             try:
                 if seq is None:  # start from "now"; don't replay old alerts on HA restart
-                    seq = (await self.get('/api/alerts?limit=1'))['seq']
+                    seq = int((await self.get('/api/alerts?limit=1'))['seq'])
                 async with session.get(f'{self.base}/api/alerts/wait?after={seq}&timeout=50',
                                        headers=self.headers,
                                        timeout=aiohttp.ClientTimeout(total=60)) as r:
                     r.raise_for_status()
-                    body = await r.json()
+                    body: dict[str, Any] = await r.json()
                 if body['seq'] < seq:  # bridge restarted; resync without replay
                     seq = body['seq']
                     continue
@@ -222,7 +232,8 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
-            return await self.bridge.get('/api/schedule', timeout=60)  # robot round-trip
+            view: dict[str, Any] = await self.bridge.get('/api/schedule', timeout=60)  # robot round-trip
+            return view
         except aiohttp.ClientResponseError as exc:
             # 503 right after a bridge restart: no cache yet and the robot round-trip timed
             # out or the robot is asleep. Keep the last known schedule instead of going unavailable.
@@ -237,7 +248,7 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                                translation_placeholders={'error': str(exc)}) from exc
 
     async def change(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
-        view = await self.bridge.command(path, body or {}, timeout=150, what='360 S8 schedule',
-                                         refresh=False)
+        view: dict[str, Any] = await self.bridge.command(path, body or {}, timeout=150,
+                                                         what='360 S8 schedule', refresh=False)
         self.async_set_updated_data(view)
         return view

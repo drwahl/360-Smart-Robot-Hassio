@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import voluptuous as vol
+import probatio as vol
 from homeassistant.const import ATTR_CONFIG_ENTRY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ServiceValidationError
@@ -94,7 +94,7 @@ def _schedule_index(sched: ScheduleCoordinator, n: int) -> int:
     if not 1 <= n <= len(cleaning):
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_schedule',
                                      translation_placeholders={'number': str(n)})
-    return cleaning[n - 1]['index']
+    return int(cleaning[n - 1]['index'])
 
 
 def _match_map(bridge: S8Coordinator, target: str | None) -> str:
@@ -105,7 +105,7 @@ def _match_map(bridge: S8Coordinator, target: str | None) -> str:
     if len(match) != 1:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_single_map',
                                      translation_placeholders={'target': str(target or '')})
-    return match[0]['story_id']
+    return str(match[0]['story_id'])
 
 
 def _room_id(bridge: S8Coordinator, value: Any) -> int:
@@ -118,7 +118,7 @@ def _room_id(bridge: S8Coordinator, value: Any) -> int:
     if len(match) != 1:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_single_room',
                                      translation_placeholders={'target': target})
-    return match[0]['id']
+    return int(match[0]['id'])
 
 
 @callback

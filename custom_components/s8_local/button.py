@@ -1,6 +1,10 @@
 """Consumable reset buttons (local baseline) and quick actions."""
+from __future__ import annotations
+
 from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .coordinator import S8ConfigEntry, S8Coordinator
 from .entity import S8Entity
 from .rules import ACTION_BUTTONS, command_available
@@ -13,8 +17,9 @@ CONSUMABLES = {'filter': 'reset_filter', 'mainBrush': 'reset_main_brush', 'sideB
 
 class S8Button(S8Entity[S8Coordinator], ButtonEntity):
 
-    def __init__(self, coordinator, key, translation_key, path, *, needs_commands=False, unverified=False,
-                 category=None):
+    def __init__(self, coordinator: S8Coordinator, key: str, translation_key: str, path: str, *,
+                 needs_commands: bool = False, unverified: bool = False,
+                 category: EntityCategory | None = None) -> None:
         super().__init__(coordinator)
         self.path, self.needs_commands, self.unverified = path, needs_commands, unverified
         self._attr_unique_id = f'360_s8_button_{key}'
@@ -24,15 +29,16 @@ class S8Button(S8Entity[S8Coordinator], ButtonEntity):
             self._attr_device_class = ButtonDeviceClass.RESTART
 
     @property
-    def available(self):
+    def available(self) -> bool:
         s = self.coordinator.data.get('status') or {}
         return command_available(s, self.needs_commands, self.unverified) and super().available
 
-    async def async_press(self):
+    async def async_press(self) -> None:
         await self.coordinator.command(self.path, {})
 
 
-async def async_setup_entry(hass, entry: S8ConfigEntry, async_add_entities):
+async def async_setup_entry(hass: HomeAssistant, entry: S8ConfigEntry,
+                            async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     c = entry.runtime_data.coordinator
     buttons = [S8Button(c, f'reset_{k}', v, f'/api/materials/{k}/reset',
                         category=EntityCategory.CONFIG) for k, v in CONSUMABLES.items()]

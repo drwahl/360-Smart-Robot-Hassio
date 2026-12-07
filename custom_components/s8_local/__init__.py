@@ -6,7 +6,7 @@ cloud. Robot commands go through the bridge and are opt-in there.
 from __future__ import annotations
 
 import aiohttp
-import voluptuous as vol
+import probatio as vol
 from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.const import CONF_HOST, Platform
 from homeassistant.core import HomeAssistant

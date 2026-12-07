@@ -1,6 +1,16 @@
 """S8 sensors (status, consumables, multi-story map, last clean)."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfArea, UnitOfTime
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.typing import StateType
 from .coordinator import S8ConfigEntry, S8Coordinator
 from .entity import S8Entity
 
@@ -8,7 +18,8 @@ PARALLEL_UPDATES = 0  # read-only; the coordinator polls
 
 # unique_id key, translation_key (name in strings.json), status field,
 # (device class, state class, native unit, suggested display unit)
-FIELDS = [
+Measure = tuple[SensorDeviceClass, SensorStateClass, str, str | None]
+FIELDS: list[tuple[str, str, str, Measure | None]] = [
  ('battery','battery','elec',
   (SensorDeviceClass.BATTERY,SensorStateClass.MEASUREMENT,PERCENTAGE,None)),
  ('mode','mode','mode',None),
@@ -35,7 +46,8 @@ MATERIALS = {'filter':'filter_remaining','mainBrush':'main_brush_remaining',
              'sideBrush':'side_brush_remaining','sensor':'sensor_remaining'}
 
 class S8Sensor(S8Entity[S8Coordinator],SensorEntity):
-    def __init__(self,coordinator,key,translation_key,field,measure):
+    def __init__(self, coordinator: S8Coordinator, key: str, translation_key: str, field: str,
+                 measure: Measure | None) -> None:
         super().__init__(coordinator)
         self.key=key;self.field=field
         self._attr_unique_id=f'360_s8_{key}'
@@ -47,19 +59,21 @@ class S8Sensor(S8Entity[S8Coordinator],SensorEntity):
         if key in DIAGNOSTIC: self._attr_entity_category=EntityCategory.DIAGNOSTIC
         if key in DISABLED_BY_DEFAULT: self._attr_entity_registry_enabled_default=False
     @property
-    def native_value(self):
+    def native_value(self) -> StateType:
         d=self.coordinator.data
+        v: Any
         if self.key=='active_floor':
-            return next((s['name'] for s in d.get('stories') or [] if s.get('active')),
-                        d['status'].get('active_story'))
-        if self.key=='saved_floors': return len(d.get('stories') or [])
-        if self.key=='robot_online': return d['status']['link'].get('robot_connected',False)
-        v=d['status']['status'].get(self.field)
+            v=next((s['name'] for s in d.get('stories') or [] if s.get('active')),
+                   d['status'].get('active_story'))
+        elif self.key=='saved_floors': return len(d.get('stories') or [])
+        elif self.key=='robot_online': v=d['status']['link'].get('robot_connected',False)
+        else: v=d['status']['status'].get(self.field)
         if isinstance(v,(list,dict)): return str(v)
-        return v
+        state: StateType = v
+        return state
 
 class MaterialSensor(S8Entity[S8Coordinator],SensorEntity):
-    def __init__(self,coordinator,name):
+    def __init__(self, coordinator: S8Coordinator, name: str) -> None:
         super().__init__(coordinator)
         self.name_key=name
         self._attr_unique_id=f'360_s8_{name}_remaining'
@@ -67,19 +81,23 @@ class MaterialSensor(S8Entity[S8Coordinator],SensorEntity):
         self._attr_native_unit_of_measurement=PERCENTAGE
         self._attr_state_class=SensorStateClass.MEASUREMENT
     @property
-    def native_value(self): return self.coordinator.data['materials'].get(self.name_key,{}).get('remaining_percent')
+    def native_value(self) -> StateType:
+        value: StateType = self.coordinator.data['materials'].get(self.name_key,{}).get('remaining_percent')
+        return value
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, Any]:
         m=self.coordinator.data['materials'].get(self.name_key,{})
         return {'local_reset_baseline':m.get('local_reset_baseline'),
                 'robot_consumed':m.get('robot_consumed'),'total':m.get('total')}
 
-async def async_setup_entry(hass,entry:S8ConfigEntry,async_add_entities):
+async def async_setup_entry(hass: HomeAssistant, entry: S8ConfigEntry,
+                            async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     coord=entry.runtime_data.coordinator
     _rename_legacy_entity_ids(hass)
-    async_add_entities([S8Sensor(coord,*args) for args in FIELDS]+[
-        MaterialSensor(coord,name) for name in MATERIALS]+
-        [LastClean(coord), Zones(coord), Events(coord)])
+    entities: list[Entity] = [S8Sensor(coord,*args) for args in FIELDS]
+    entities += [MaterialSensor(coord,name) for name in MATERIALS]
+    entities += [LastClean(coord), Zones(coord), Events(coord)]
+    async_add_entities(entities)
 
 
 class Events(S8Entity[S8Coordinator],SensorEntity):
@@ -88,13 +106,15 @@ class Events(S8Entity[S8Coordinator],SensorEntity):
     _attr_translation_key='last_event'
     _attr_entity_category=EntityCategory.DIAGNOSTIC
     _attr_unique_id='360_s8_last_event'
-    def _ev(self): return self.coordinator.data.get('events') or []
+    def _ev(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = self.coordinator.data.get('events') or []
+        return events
     @property
-    def native_value(self):
+    def native_value(self) -> str | None:
         ev=self._ev()
-        return ev[0]['summary'][:250] if ev else None
+        return str(ev[0]['summary'])[:250] if ev else None
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, Any]:
         return {'events':[{'time':e['time'],'kind':e['kind'],'source':e['source'],'summary':e['summary']}
                           for e in self._ev()]}
 
@@ -105,19 +125,20 @@ class Zones(S8Entity[S8Coordinator],SensorEntity):
     _attr_translation_key='restricted_zones'
     _attr_entity_category=EntityCategory.DIAGNOSTIC
     _attr_unique_id='360_s8_zones'
-    def _z(self): return self.coordinator.data.get('zones') or {}
+    def _z(self) -> dict[str, Any]:
+        zones: dict[str, Any] = self.coordinator.data.get('zones') or {}
+        return zones
     @property
-    def native_value(self): return len(self._z().get('zones') or [])
+    def native_value(self) -> int: return len(self._z().get('zones') or [])
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, Any]:
         z=self._z()
         return {'zones':z.get('zones') or [],'undo_snapshots':z.get('snapshots') or [],
                 'units':'millimetres, robot map coordinates'}
 
 
-def _rename_legacy_entity_ids(hass):
+def _rename_legacy_entity_ids(hass: HomeAssistant) -> None:
     """Entity IDs created before the 'multi-story map' naming; rename them once."""
-    from homeassistant.helpers import entity_registry as er
     reg=er.async_get(hass)
     for old,new in (('sensor.360_s8_robot_vacuum_active_map','sensor.360_s8_robot_vacuum_active_multi_story_map'),
                     ('sensor.360_s8_robot_vacuum_saved_floor_count','sensor.360_s8_robot_vacuum_saved_map_count')):
@@ -130,15 +151,16 @@ class LastClean(S8Entity[S8Coordinator],SensorEntity):
     _attr_translation_key='last_clean'
     _attr_unique_id='360_s8_last_clean'
     _attr_device_class=SensorDeviceClass.TIMESTAMP
-    def _runs(self): return self.coordinator.data.get('history') or []
+    def _runs(self) -> list[dict[str, Any]]:
+        runs: list[dict[str, Any]] = self.coordinator.data.get('history') or []
+        return runs
     @property
-    def native_value(self):
-        from datetime import datetime,timezone
+    def native_value(self) -> datetime | None:
         runs=self._runs()
-        return datetime.fromtimestamp(runs[0]['started_at'],timezone.utc) if runs else None
+        return datetime.fromtimestamp(runs[0]['started_at'],UTC) if runs else None
     @property
-    def extra_state_attributes(self):
-        def fmt(r):
+    def extra_state_attributes(self) -> dict[str, Any]:
+        def fmt(r: dict[str, Any]) -> dict[str, Any]:
             return {'started_at':r['started_at'],'ended_at':r['ended_at'],'mode':r['mode'],
                     'ended_as':r.get('end_mode'),'area_m2':r['area'],
                     'duration_min':round(r['duration']/60,1) if r['duration'] else None}

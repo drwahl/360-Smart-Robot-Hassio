@@ -24,5 +24,7 @@ else echo "SKIP scripts/validate_blueprints_ha.py (no homeassistant; CI installs
 HA_PY="${S8_HA_TEST_PYTHON:-.venv/bin/python}"
 if [ -x "$HA_PY" ] && "$HA_PY" -c 'import pytest_homeassistant_custom_component' 2>/dev/null; then
   "$HA_PY" -m pytest -q -p no:cacheprovider --cov=custom_components.s8_local --cov-report=term 2>&1 | tail -4
+  if "$HA_PY" -c 'import mypy' 2>/dev/null; then "$HA_PY" -m mypy
+  else echo "SKIP mypy (not installed in $HA_PY; pip install -r tests/requirements.txt; CI runs it)"; fi
 else echo "SKIP tests/ (HA integration tests; set S8_HA_TEST_PYTHON or create .venv, see tests/README.md; CI runs them)"; fi
 echo ALL-TESTS-RAN

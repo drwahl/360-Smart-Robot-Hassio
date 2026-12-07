@@ -12,6 +12,8 @@ python3.14 -m venv .venv && .venv/bin/pip install -r tests/requirements.txt
 
 `run_tests.sh` runs them when `S8_HA_TEST_PYTHON` points at such an interpreter (or `.venv/`
 exists); CI's `integration` job always runs them with coverage.
+Both also run `python -m mypy` (strict, settings in `mypy.ini`, scoped to
+`custom_components/s8_local`); mypy is pinned in `tests/requirements.txt`.
 
 - `test_config_flow.py`: user, errors, Supervisor discovery (+confirm, takeover), YAML import, reauth.
 - `test_init.py`: setup/unload, ConfigEntryNotReady / reauth on 401/403, unavailable + recovery logging.

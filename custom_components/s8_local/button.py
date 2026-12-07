@@ -1,5 +1,5 @@
 """Consumable reset buttons (local baseline) and quick actions."""
-from homeassistant.components.button import ButtonEntity
+from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.const import EntityCategory
 from .coordinator import S8ConfigEntry, S8Coordinator
 from .entity import S8Entity
@@ -20,6 +20,8 @@ class S8Button(S8Entity[S8Coordinator], ButtonEntity):
         self._attr_unique_id = f'360_s8_button_{key}'
         self._attr_translation_key = translation_key
         self._attr_entity_category = category
+        if key == 'reboot':
+            self._attr_device_class = ButtonDeviceClass.RESTART
 
     @property
     def available(self):

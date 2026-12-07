@@ -1,18 +1,24 @@
 """S8 sensors (status, consumables, multi-story map, last clean)."""
-from homeassistant.components.sensor import SensorEntity,SensorEntityDescription
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import PERCENTAGE, UnitOfArea, UnitOfTime
 from .coordinator import S8ConfigEntry, S8Coordinator
 from .entity import S8Entity
 
 PARALLEL_UPDATES = 0  # read-only; the coordinator polls
 
-# unique_id key, translation_key (name in strings.json), status field, unit
+# unique_id key, translation_key (name in strings.json), status field,
+# (device class, state class, native unit, suggested display unit)
 FIELDS = [
- ('battery','battery','elec','%'),
+ ('battery','battery','elec',
+  (SensorDeviceClass.BATTERY,SensorStateClass.MEASUREMENT,PERCENTAGE,None)),
  ('mode','mode','mode',None),
  ('suction','suction','windPower',None),
  ('water','water_level','water',None),
- ('clean_time','current_clean_time','cleanTime',None),
- ('clean_area','current_clean_area','cleanArea',None),
+ # cleanTime/cleanArea: the robot's counters for the current/last run (seconds, m²).
+ ('clean_time','current_clean_time','cleanTime',
+  (SensorDeviceClass.DURATION,SensorStateClass.MEASUREMENT,UnitOfTime.SECONDS,UnitOfTime.MINUTES)),
+ ('clean_area','current_clean_area','cleanArea',
+  (SensorDeviceClass.AREA,SensorStateClass.MEASUREMENT,UnitOfArea.SQUARE_METERS,None)),
  ('last_error','error_state','errorState',None),
  ('active_floor','active_multi_story_map','active_story',None),
  ('saved_floors','saved_map_count','stories',None),
@@ -24,13 +30,15 @@ MATERIALS = {'filter':'filter_remaining','mainBrush':'main_brush_remaining',
              'sideBrush':'side_brush_remaining','sensor':'sensor_remaining'}
 
 class S8Sensor(S8Entity[S8Coordinator],SensorEntity):
-    def __init__(self,coordinator,key,translation_key,field,unit):
+    def __init__(self,coordinator,key,translation_key,field,measure):
         super().__init__(coordinator)
         self.key=key;self.field=field
         self._attr_unique_id=f'360_s8_{key}'
         self._attr_translation_key=translation_key
-        self._attr_native_unit_of_measurement=unit
-        if key=='battery': self._attr_device_class='battery'
+        if measure:
+            (self._attr_device_class,self._attr_state_class,self._attr_native_unit_of_measurement,
+             suggested)=measure
+            if suggested: self._attr_suggested_unit_of_measurement=suggested
     @property
     def native_value(self):
         d=self.coordinator.data
@@ -49,7 +57,8 @@ class MaterialSensor(S8Entity[S8Coordinator],SensorEntity):
         self.name_key=name
         self._attr_unique_id=f'360_s8_{name}_remaining'
         self._attr_translation_key=MATERIALS[name]
-        self._attr_native_unit_of_measurement='%'
+        self._attr_native_unit_of_measurement=PERCENTAGE
+        self._attr_state_class=SensorStateClass.MEASUREMENT
     @property
     def native_value(self): return self.coordinator.data['materials'].get(self.name_key,{}).get('remaining_percent')
     @property
@@ -111,7 +120,7 @@ class LastClean(S8Entity[S8Coordinator],SensorEntity):
     """Most recent cleaning run recorded by the bridge (local history)."""
     _attr_translation_key='last_clean'
     _attr_unique_id='360_s8_last_clean'
-    _attr_device_class='timestamp'
+    _attr_device_class=SensorDeviceClass.TIMESTAMP
     def _runs(self): return self.coordinator.data.get('history') or []
     @property
     def native_value(self):

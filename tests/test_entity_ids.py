@@ -47,3 +47,20 @@ async def test_icons_from_translations(hass, loaded) -> None:
         assert e.original_icon is None, e.entity_id
         if e.translation_key and not e.original_device_class:
             assert 'default' in icons[e.domain][e.translation_key], e.entity_id
+
+
+async def test_device_classes_and_units(hass, loaded) -> None:
+    """entity-device-class: device/state classes and native units."""
+    def st(eid):
+        return hass.states.get(eid).attributes
+    b = st('sensor.360_s8_robot_vacuum_battery')
+    assert (b['device_class'], b['state_class'], b['unit_of_measurement']) == ('battery', 'measurement', '%')
+    t = st('sensor.360_s8_robot_vacuum_current_clean_time')
+    assert (t['device_class'], t['state_class'], t['unit_of_measurement']) == ('duration', 'measurement', 'min')
+    a = st('sensor.360_s8_robot_vacuum_current_clean_area')
+    assert (a['device_class'], a['state_class'], a['unit_of_measurement']) == ('area', 'measurement', 'm²')
+    f = st('sensor.360_s8_robot_vacuum_filter_remaining')
+    assert (f['state_class'], f['unit_of_measurement']) == ('measurement', '%')
+    assert st('sensor.360_s8_robot_vacuum_last_clean')['device_class'] == 'timestamp'
+    assert st('button.360_s8_robot_vacuum_restart_robot')['device_class'] == 'restart'
+    assert st('binary_sensor.360_s8_robot_vacuum_problem')['device_class'] == 'problem'

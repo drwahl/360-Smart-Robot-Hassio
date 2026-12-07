@@ -146,7 +146,12 @@ Which features are available is decided by the bridge (add-on options, see
 ## Supported functionality
 
 All entities belong to one device, *360 S8 robot vacuum* (rename it on the device page).
-Entity ids below are the defaults for that name. Every entity is **enabled by default**.
+Entity ids below are the defaults for that name (names come from the integration's
+translations; a fresh install always gets these ids, an existing install keeps the ids it
+already has). **Category**: *config* and *diagnostic* entities appear in those sections of
+the device page and are left out of auto-generated dashboards. **Enabled** = enabled by
+default on a new install; disabled ones can be enabled on the entity's settings page
+(existing installs keep their current enabled state).
 Entities marked *unverified* are always created but stay **unavailable** unless the add-on
 runs with `enable_unverified` (`S8_ENABLE_UNVERIFIED=true`); the generated dashboard shows
 them only while they are available. Command entities are unavailable when commands are off
@@ -154,71 +159,71 @@ them only while they are available. Command entities are unavailable when comman
 
 ### Vacuum
 
-| Entity | Description |
-|---|---|
-| **360 S8 robot vacuum** (`vacuum.360_s8_robot_vacuum`) | State (cleaning, paused, returning, docked, idle, error), battery, fan speed. Start (resumes a paused run), pause, stop (= pause, the S8 has no separate stop), return to dock, `vacuum.send_command`. Unavailable while the robot is not connected to the bridge or commands are off. *Unverified:* fan speed (`quiet`, `standard`, `strong`, `max`), spot clean, room cleaning (`vacuum.clean_area` / segments). |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **360 S8 robot vacuum** (`vacuum.360_s8_robot_vacuum`) | State (cleaning, paused, returning, docked, idle, error), battery, fan speed. Start (resumes a paused run), pause, stop (= pause, the S8 has no separate stop), return to dock, `vacuum.send_command`. Unavailable while the robot is not connected to the bridge or commands are off. *Unverified:* fan speed (`quiet`, `standard`, `strong`, `max`), spot clean, room cleaning (`vacuum.clean_area` / segments). | – | yes |
 
 ### Camera
 
-| Entity | Description |
-|---|---|
-| **Map** (`camera.360_s8_robot_vacuum_map`) | The robot's current map (rooms, zones, dock) rendered by the bridge. |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **Map** (`camera.360_s8_robot_vacuum_map`) | The robot's current map (rooms, zones, dock) rendered by the bridge. | – | yes |
 
 ### Sensors
 
-| Entity | Description | Category |
-|---|---|---|
-| **Battery** | Battery level (%). | – |
-| **Mode** | Raw robot mode (`sweep`, `pause`, `backcharge`, `charge`, `fullcharge`, `idle`, `dormant`, …). | – |
-| **Suction** | Suction level reported by the robot (0–3). | – |
-| **Water level** | Mop water level reported by the robot. | – |
-| **Current clean time** | Duration of the current/last run, as reported by the robot. | – |
-| **Current clean area** | Area of the current/last run, as reported by the robot. | – |
-| **Error state** | Robot error state code (0 = none). | – |
-| **Active multi-story map** | Name of the saved map in use. | – |
-| **Saved map count** | Number of visible saved maps. | – |
-| **Robot connected** | `True` while the robot is connected to the local proxy/bridge. | – |
-| **Filter remaining**, **mainBrush remaining**, **sideBrush remaining**, **sensor remaining** | Consumable life left (%); attributes `robot_consumed`, `total`, `local_reset_baseline`. | – |
-| **Last clean** | Start time of the most recent run; attributes `in_progress`, `recent_runs` (mode, area, duration). | – |
-| **Restricted zones** | Number of no-go / mop-only zones and virtual walls; attributes `zones` (with ids for `s8_local.delete_zone`) and `undo_snapshots`. | – |
-| **Last event** | Latest event (mode/map change, notice, command and its source); the last 25 in the `events` attribute. | – |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **Battery** (`_battery`) | Battery level (%, device class battery). | – | yes |
+| **Mode** (`_mode`) | Raw robot mode (`sweep`, `pause`, `backcharge`, `charge`, `fullcharge`, `idle`, `dormant`, …). | diagnostic | yes |
+| **Suction** (`_suction`) | Suction level reported by the robot (0–3; the vacuum's fan speed shows it by name). | diagnostic | no |
+| **Water level** (`_water_level`) | Mop water level reported by the robot. | diagnostic | no |
+| **Current clean time** (`_current_clean_time`) | Duration of the current/last run as reported by the robot (device class duration; shown in minutes). | – | yes |
+| **Current clean area** (`_current_clean_area`) | Area of the current/last run as reported by the robot (m²). | – | yes |
+| **Error state** (`_error_state`) | Robot error state code (0 = none). | diagnostic | yes |
+| **Active multi-story map** (`_active_multi_story_map`) | Name of the saved map in use. | – | yes |
+| **Saved map count** (`_saved_map_count`) | Number of visible saved maps (the *Multi-story map* select lists them). | diagnostic | no |
+| **Robot connected** (`_robot_connected`) | `True` while the robot is connected to the local proxy/bridge. | diagnostic | yes |
+| **Filter remaining**, **Mainbrush remaining**, **Sidebrush remaining**, **Sensor remaining** (`_filter_remaining`, `_mainbrush_remaining`, `_sidebrush_remaining`, `_sensor_remaining`) | Consumable life left (%); attributes `robot_consumed`, `total`, `local_reset_baseline`. | – | yes |
+| **Last clean** (`_last_clean`) | Start time of the most recent run (timestamp); attributes `in_progress`, `recent_runs` (mode, area, duration). | – | yes |
+| **Restricted zones** (`_restricted_zones`) | Number of no-go / mop-only zones and virtual walls; attributes `zones` (with ids for `s8_local.delete_zone`) and `undo_snapshots`. | diagnostic | yes |
+| **Last event** (`_last_event`) | Latest event (mode/map change, notice, command and its source); the last 25 in the `events` attribute. | diagnostic | yes |
 
 ### Binary sensors
 
-| Entity | Description |
-|---|---|
-| **Problem** | On while the robot reports an active fault or is lost; attributes `alerts`, `categories`, `codes`. |
-| **Asleep** | On while the robot is dormant (ignores settings until woken by start/dock or auto-wake). |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **Problem** (`_problem`) | On while the robot reports an active fault or is lost; attributes `alerts`, `categories`, `codes`. | – | yes |
+| **Asleep** (`_asleep`) | On while the robot is dormant (ignores settings until woken by start/dock or auto-wake). | – | yes |
 
 ### Select
 
-| Entity | Description |
-|---|---|
-| **Multi-story map** | Switch the robot to another saved map (robot must be docked; needs `enable_map_restore`). Pinned home maps are listed first and marked 📌. |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **Multi-story map** (`_multi_story_map`) | Switch the robot to another saved map (robot must be docked; needs `enable_map_restore`). Pinned home maps are listed first and marked 📌. | – | yes |
 
 ### Switches
 
-| Entity | Description | Category |
-|---|---|---|
-| **Carpet boost** | Raise suction on carpet. | config |
-| **Auto-wake** | Wake a dormant robot before writes (see [Configuration parameters](#configuration-parameters)). | config |
-| **Schedule HH:MM days** (one per robot schedule) | Enable/disable that cleaning schedule; attributes include `number` (for the schedule actions), rooms, suction. Added/removed as schedules appear/disappear on the robot. | – |
-| **Do not disturb HH:MM–HH:MM** | Enable/disable the robot's do-not-disturb window. | – |
-| *Unverified:* **Status LED**, **Gentle edge cleaning**, **Carpet deep clean**, **Carpet recognition**, **Clean kitchen/bathroom last**, **Clean hallways twice** | Robot settings. The last four are assumed-state (the S8 doesn't report them). | config |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **Carpet boost** (`_carpet_boost`) | Raise suction on carpet. | config | yes |
+| **Auto-wake** (`_auto_wake`) | Wake a dormant robot before writes (see [Configuration parameters](#configuration-parameters)). | config | yes |
+| **Schedule HH:MM days** (one per robot schedule) | Enable/disable that cleaning schedule; attributes include `number` (for the schedule actions), rooms, suction. Added/removed as schedules appear/disappear on the robot. | config | yes |
+| **Do not disturb HH:MM–HH:MM** | Enable/disable the robot's do-not-disturb window. | config | yes |
+| *Unverified:* **Status LED**, **Gentle edge cleaning**, **Carpet deep clean**, **Carpet recognition**, **Clean kitchen/bathroom last**, **Clean hallways twice** | Robot settings. The last four are assumed-state (the S8 doesn't report them). | config | yes |
 
 ### Number
 
-| Entity | Description | Category |
-|---|---|---|
-| *Unverified:* **Voice volume** | Voice prompt volume, 0–10. | config |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| *Unverified:* **Voice volume** (`_voice_volume`) | Voice prompt volume, 0–10. | config | yes |
 
 ### Buttons
 
-| Entity | Description | Category |
-|---|---|---|
-| **Reset filter / main brush / side brush / sensors counter** | Reset the consumable's remaining % after replacing the part (bridge baseline only, see [Known limitations](#known-limitations)). | config |
-| *Unverified:* **Edge clean**, **Spot clean**, **Find robot** | Start an edge clean / spot clean; make the robot play a sound. | – |
-| *Unverified:* **Restart robot** | Reboot the robot. | config |
+| Entity | Description | Category | Enabled |
+|---|---|---|---|
+| **Reset filter / main brush / side brush / sensors counter** | Reset the consumable's remaining % after replacing the part (bridge baseline only, see [Known limitations](#known-limitations)). | config | yes |
+| *Unverified:* **Edge clean**, **Spot clean**, **Find robot** | Start an edge clean / spot clean; make the robot play a sound. | – | yes |
+| *Unverified:* **Restart robot** | Reboot the robot (device class restart). | config | yes |
 
 ### Events
 

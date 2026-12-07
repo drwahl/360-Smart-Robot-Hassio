@@ -110,7 +110,7 @@ rules:
     comment: "docs/INTEGRATION.md#supported-devices: 360 S8 (product 60008); other models untested."
   docs-supported-functions:
     status: done
-    comment: "docs/INTEGRATION.md#supported-functionality: every entity by platform, category, unverified gating."
+    comment: "docs/INTEGRATION.md#supported-functionality: every entity by platform with default entity id suffix, category, enabled-by-default and unverified gating."
   docs-troubleshooting:
     status: done
     comment: "docs/INTEGRATION.md#troubleshooting: debug logging, diagnostics, common errors with resolutions."

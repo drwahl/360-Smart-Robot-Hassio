@@ -27,6 +27,8 @@ jobs:
         run: |
           python scripts/check_metadata.py
           python scripts/sync_dev_addon.py --check
+      - name: Integration Quality Scale (quality_scale.yaml complete, no todo)
+        run: python scripts/check_quality_scale.py
       - name: Proxy patches apply to pinned upstream
         run: scripts/apply-proxy-patches.sh "$RUNNER_TEMP/cn360-proxy"
 

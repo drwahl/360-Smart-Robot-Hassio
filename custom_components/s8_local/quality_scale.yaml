@@ -155,4 +155,6 @@ rules:
   inject-websession:
     status: done
     comment: "Uses async_get_clientsession(hass) for every bridge request."
-  strict-typing: todo
+  strict-typing:
+    status: done
+    comment: "Fully typed; `mypy --strict` (mypy.ini, HA core's strict settings) passes in CI and run_tests.sh. Uses the typed S8ConfigEntry throughout. Pure helper modules are typed too (custom integration: no PEP-561 library to ship)."

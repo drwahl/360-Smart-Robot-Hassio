@@ -1,0 +1,91 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "asleep": {
+        "default": "mdi:sleep-off",
+        "state": {
+          "on": "mdi:sleep"
+        }
+      }
+    },
+    "button": {
+      "reset_filter": { "default": "mdi:restore" },
+      "reset_main_brush": { "default": "mdi:restore" },
+      "reset_side_brush": { "default": "mdi:restore" },
+      "reset_sensor": { "default": "mdi:restore" },
+      "edge_clean": { "default": "mdi:border-outside" },
+      "spot_clean": { "default": "mdi:target" },
+      "find": { "default": "mdi:map-marker-question" },
+      "reboot": { "default": "mdi:restart" }
+    },
+    "camera": {
+      "map": { "default": "mdi:map" }
+    },
+    "number": {
+      "voice_volume": {
+        "default": "mdi:volume-high",
+        "range": {
+          "0": "mdi:volume-off",
+          "1": "mdi:volume-low",
+          "4": "mdi:volume-medium",
+          "8": "mdi:volume-high"
+        }
+      }
+    },
+    "select": {
+      "multi_story_map": { "default": "mdi:layers-outline" }
+    },
+    "sensor": {
+      "mode": { "default": "mdi:robot-vacuum" },
+      "suction": { "default": "mdi:fan" },
+      "water_level": { "default": "mdi:water" },
+      "current_clean_time": { "default": "mdi:timer-outline" },
+      "current_clean_area": { "default": "mdi:texture-box" },
+      "error_state": {
+        "default": "mdi:alert-circle",
+        "state": {
+          "0": "mdi:check-circle-outline"
+        }
+      },
+      "active_multi_story_map": { "default": "mdi:layers" },
+      "saved_map_count": { "default": "mdi:layers-triple" },
+      "robot_connected": {
+        "default": "mdi:lan-disconnect",
+        "state": {
+          "True": "mdi:lan-connect"
+        }
+      },
+      "filter_remaining": { "default": "mdi:air-filter" },
+      "main_brush_remaining": { "default": "mdi:brush" },
+      "side_brush_remaining": { "default": "mdi:brush-variant" },
+      "sensor_remaining": { "default": "mdi:eye-outline" },
+      "last_event": { "default": "mdi:text-box-search-outline" },
+      "restricted_zones": { "default": "mdi:vector-square-remove" },
+      "last_clean": { "default": "mdi:history" }
+    },
+    "switch": {
+      "carpet_boost": { "default": "mdi:rug" },
+      "status_led": {
+        "default": "mdi:led-on",
+        "state": { "off": "mdi:led-off" }
+      },
+      "gentle_edge_cleaning": { "default": "mdi:wall" },
+      "carpet_deep_clean": { "default": "mdi:rug" },
+      "carpet_recognition": { "default": "mdi:rug" },
+      "clean_kitchen_bathroom_last": { "default": "mdi:sort-variant" },
+      "clean_hallways_twice": { "default": "mdi:repeat" },
+      "auto_wake": {
+        "default": "mdi:alarm",
+        "state": { "off": "mdi:alarm-off" }
+      },
+      "schedule": {
+        "default": "mdi:calendar-clock",
+        "state": { "off": "mdi:calendar-remove" }
+      },
+      "do_not_disturb": {
+        "default": "mdi:minus-circle",
+        "state": { "off": "mdi:minus-circle-off" }
+      }
+    }
+  }
+}

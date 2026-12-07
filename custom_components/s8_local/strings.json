@@ -18,14 +18,177 @@
       "hassio_confirm": {
         "title": "360 S8 Local add-on",
         "description": "Set up the 360 S8 robot vacuum provided by the {addon} add-on?\n\nAfterwards: Settings → Dashboards → Add dashboard → Community dashboards → 360 S8 robot vacuum gives a ready-made dashboard; automation blueprints are listed at https://github.com/drwahl/360-Smart-Robot-Hassio#blueprints"
+      },
+      "reconfigure": {
+        "title": "Reconfigure the 360 S8 bridge",
+        "description": "Change the address, port or token of the bridge. The new settings are checked before they are saved.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "token": "Token"
+        },
+        "data_description": {
+          "host": "IP address or hostname of the bridge (127.0.0.1 for the add-on).",
+          "port": "Bridge port (add-on option bridge_port, default 8787).",
+          "token": "New bearer token of the bridge. Leave empty to keep the current token."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Bridge token changed",
+        "description": "The bridge at {host} rejected the stored token. Enter the current token (the add-on's bridge_token option or /data/bridge/token, or the bridge's S8_TOKEN_FILE). Restarting the 360 S8 Local add-on also re-sends it automatically.",
+        "data": {
+          "token": "Token"
+        },
+        "data_description": {
+          "token": "Bearer token of the bridge."
+        }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to the bridge. Check the host, port, token and firewall."
+      "cannot_connect": "Failed to connect to the bridge. Check the host, port, token and firewall.",
+      "invalid_auth": "The bridge rejected the token."
     },
     "abort": {
       "already_configured": "This bridge is already configured.",
-      "invalid_discovery_info": "The add-on sent incomplete discovery information (host/token missing). Restart the add-on."
+      "invalid_discovery_info": "The add-on sent incomplete discovery information (host/token missing). Restart the add-on.",
+      "reauth_successful": "The token was updated.",
+      "reconfigure_successful": "The bridge settings were updated."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem"
+      },
+      "asleep": {
+        "name": "Asleep"
+      }
+    },
+    "button": {
+      "reset_filter": {
+        "name": "Reset filter counter"
+      },
+      "reset_main_brush": {
+        "name": "Reset main brush counter"
+      },
+      "reset_side_brush": {
+        "name": "Reset side brush counter"
+      },
+      "reset_sensor": {
+        "name": "Reset sensors counter"
+      },
+      "edge_clean": {
+        "name": "Edge clean"
+      },
+      "spot_clean": {
+        "name": "Spot clean"
+      },
+      "find": {
+        "name": "Find robot"
+      },
+      "reboot": {
+        "name": "Restart robot"
+      }
+    },
+    "camera": {
+      "map": {
+        "name": "Map"
+      }
+    },
+    "number": {
+      "voice_volume": {
+        "name": "Voice volume"
+      }
+    },
+    "select": {
+      "multi_story_map": {
+        "name": "Multi-story map"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      },
+      "mode": {
+        "name": "Mode"
+      },
+      "suction": {
+        "name": "Suction"
+      },
+      "water_level": {
+        "name": "Water level"
+      },
+      "current_clean_time": {
+        "name": "Current clean time"
+      },
+      "current_clean_area": {
+        "name": "Current clean area"
+      },
+      "error_state": {
+        "name": "Error state"
+      },
+      "active_multi_story_map": {
+        "name": "Active multi-story map"
+      },
+      "saved_map_count": {
+        "name": "Saved map count"
+      },
+      "robot_connected": {
+        "name": "Robot connected"
+      },
+      "filter_remaining": {
+        "name": "Filter remaining"
+      },
+      "main_brush_remaining": {
+        "name": "Mainbrush remaining"
+      },
+      "side_brush_remaining": {
+        "name": "Sidebrush remaining"
+      },
+      "sensor_remaining": {
+        "name": "Sensor remaining"
+      },
+      "last_event": {
+        "name": "Last event"
+      },
+      "restricted_zones": {
+        "name": "Restricted zones"
+      },
+      "last_clean": {
+        "name": "Last clean"
+      }
+    },
+    "switch": {
+      "carpet_boost": {
+        "name": "Carpet boost"
+      },
+      "status_led": {
+        "name": "Status LED"
+      },
+      "gentle_edge_cleaning": {
+        "name": "Gentle edge cleaning"
+      },
+      "carpet_deep_clean": {
+        "name": "Carpet deep clean"
+      },
+      "carpet_recognition": {
+        "name": "Carpet recognition"
+      },
+      "clean_kitchen_bathroom_last": {
+        "name": "Clean kitchen/bathroom last"
+      },
+      "clean_hallways_twice": {
+        "name": "Clean hallways twice"
+      },
+      "auto_wake": {
+        "name": "Auto-wake"
+      },
+      "schedule": {
+        "name": "Schedule"
+      },
+      "do_not_disturb": {
+        "name": "Do not disturb"
+      }
     }
   },
   "services": {
@@ -64,6 +227,10 @@
         "enabled": {
           "name": "Enabled",
           "description": "Whether the schedule is switched on."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -106,6 +273,10 @@
         "enabled": {
           "name": "Enabled",
           "description": "Whether the schedule is switched on."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -116,6 +287,10 @@
         "schedule": {
           "name": "Schedule number",
           "description": "The schedule's number in Home Assistant (1 = first; see the switch's number attribute)."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -134,6 +309,10 @@
         "enabled": {
           "name": "Enabled",
           "description": "Whether do-not-disturb is on."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -152,6 +331,10 @@
         "points": {
           "name": "Points",
           "description": "Wall = two points [[x1, y1], [x2, y2]]; zone = four corners."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -162,6 +345,10 @@
         "zone_id": {
           "name": "Zone id",
           "description": "From the Restricted zones sensor's zones attribute."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -172,6 +359,10 @@
         "snapshot": {
           "name": "Snapshot id",
           "description": "Snapshot to restore. Leave empty for the most recent one."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -186,6 +377,10 @@
         "name": {
           "name": "New name",
           "description": "The new name."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
     },
@@ -196,8 +391,83 @@
         "rects": {
           "name": "Boxes",
           "description": "List of [x1, y1, x2, y2] boxes in robot millimetres (up to five)."
+        },
+        "config_entry_id": {
+          "name": "Robot",
+          "description": "The 360 S8 config entry. Only needed when more than one is set up."
         }
       }
+    }
+  },
+  "issues": {
+    "deprecated_yaml": {
+      "title": "The `s8_local:` YAML configuration is deprecated",
+      "description": "The `s8_local:` block in configuration.yaml is no longer used: the 360 S8 Local integration is configured in the UI (the add-on is discovered automatically, or add it under Settings → Devices & services). Any existing setup has already been imported.\n\nRemove the `s8_local:` block from configuration.yaml and restart Home Assistant to fix this issue."
+    }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "360 S8: config entry {entry_id} not found."
+    },
+    "entry_not_loaded": {
+      "message": "360 S8: config entry {title} is not loaded."
+    },
+    "not_loaded": {
+      "message": "360 S8 is not set up or not loaded."
+    },
+    "multiple_entries": {
+      "message": "More than one 360 S8 is set up: give config_entry_id."
+    },
+    "bridge_refused": {
+      "message": "{what}: {message}"
+    },
+    "bridge_unreachable": {
+      "message": "{what}: bridge unreachable ({error})"
+    },
+    "auth_failed": {
+      "message": "The bridge rejected the token ({status})."
+    },
+    "bridge_http_error": {
+      "message": "The bridge answered with error {status}."
+    },
+    "cannot_connect": {
+      "message": "Cannot reach the bridge at {url}: {error}"
+    },
+    "update_failed": {
+      "message": "The local bridge is unavailable: {error}"
+    },
+    "schedule_unavailable": {
+      "message": "The robot's schedules are unavailable: {error}"
+    },
+    "schedule_gone": {
+      "message": "360 S8: this schedule no longer exists."
+    },
+    "unknown_map": {
+      "message": "360 S8: unknown map {option}."
+    },
+    "unknown_fan_speed": {
+      "message": "360 S8: unknown fan speed {fan_speed}."
+    },
+    "room_ids_integers": {
+      "message": "360 S8: room ids must be integers."
+    },
+    "no_schedule": {
+      "message": "360 S8: no schedule #{number}."
+    },
+    "no_single_map": {
+      "message": "360 S8: no single saved map matches \"{target}\"."
+    },
+    "no_single_room": {
+      "message": "360 S8: no single room named \"{target}\"."
+    },
+    "schedule_timing": {
+      "message": "360 S8: give either time (+ days) for a repeating schedule or at for a one-off."
+    },
+    "no_zone_snapshot": {
+      "message": "360 S8: no zone changes to undo."
+    },
+    "room_settings_missing": {
+      "message": "360 S8: give suction, water and/or passes."
     }
   }
 }

@@ -2,6 +2,10 @@ add_schedule:
   name: Add schedule
   description: Add a cleaning schedule on the robot. Give time (+ days) for a repeating schedule, or at for a one-off.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     time:
       name: Time
       example: "03:00"
@@ -38,6 +42,10 @@ update_schedule:
   name: Update schedule
   description: Change a robot schedule. schedule is the number shown in Home Assistant (1 = first).
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     schedule:
       name: Schedule number
       required: true
@@ -73,6 +81,10 @@ delete_schedule:
   name: Delete schedule
   description: Delete a cleaning schedule from the robot.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     schedule:
       name: Schedule number
       required: true
@@ -81,6 +93,10 @@ set_do_not_disturb:
   name: Set do-not-disturb
   description: Change the robot's do-not-disturb window or switch it on/off.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     start:
       name: Start
       selector: {time: {}}
@@ -97,6 +113,10 @@ add_zone:
     Coordinates are millimetres in the robot's map frame (see the Restricted zones sensor
     for existing zones). The previous zone list is saved for undo.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     type:
       name: Type
       required: true
@@ -115,6 +135,10 @@ delete_zone:
   name: Delete restricted zone
   description: Delete a restricted zone or wall from the robot's active map.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     zone_id:
       name: Zone id
       description: From the Restricted zones sensor's zones attribute.
@@ -124,6 +148,10 @@ undo_zone_change:
   name: Undo zone change
   description: Restore the zone list from before the last change made from Home Assistant (or a given snapshot).
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     snapshot:
       name: Snapshot id
       selector: {number: {min: 1, max: 100000}}
@@ -133,6 +161,10 @@ rename_map:
     Name a saved (multi-story) map in Home Assistant. Names are kept by the local bridge;
     they do not sync with the 360 app.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     map:
       name: Map
       description: Current name or id of the map. Leave empty for the map in use.
@@ -150,6 +182,10 @@ pin_map:
     the map-replaced/lost alert tells you to restore). Bridge metadata only; nothing is sent to
     the robot.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     map:
       name: Map
       description: Name or id of the map. Leave empty for the map in use.
@@ -166,6 +202,10 @@ hide_map:
     Hide a stale or throwaway map from the multi-story map list (or show it again). Bridge
     metadata only; captured map files are kept and the robot is not touched.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     map:
       name: Map
       description: Name or id of the map (hidden maps are listed in the bridge's /api/stories?all=1).
@@ -182,6 +222,10 @@ restore_pinned_map:
     Switch the robot back to your pinned home map (after it replaced or lost its map). The robot
     must be on the dock and the bridge must allow map restore (S8_ENABLE_MAP_RESTORE).
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     map:
       name: Map
       description: Which pinned map, if more than one is pinned. Leave empty for the one the robot last used.
@@ -193,6 +237,10 @@ clean_area:
     Each box is [x1, y1, x2, y2] in robot millimetres; easiest drawn with the map card's
     "Clean area" mode. Starts the robot.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     rects:
       name: Boxes
       required: true
@@ -205,6 +253,10 @@ rename_room:
     it to the robot (needs S8_ROOMS_LOCAL=true on the bridge and the AreaSetting proxy addon).
     The previous settings are saved for undo.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     room:
       name: Room
       description: Room id or current name.
@@ -222,6 +274,10 @@ set_room:
     Per-room suction, mop water and number of passes on the active map, served to the robot by the
     bridge (same requirements as Rename room). The previous settings are saved for undo.
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     room:
       name: Room
       description: Room id or current name.
@@ -241,6 +297,10 @@ undo_room_change:
   name: Undo room change
   description: Restore the room settings from before the last change made from Home Assistant (or a given snapshot).
   fields:
+    config_entry_id:
+      name: Robot
+      description: The 360 S8 config entry. Only needed when more than one is set up.
+      selector: {config_entry: {integration: s8_local}}
     snapshot:
       name: Snapshot id
       selector: {number: {min: 1, max: 100000}}

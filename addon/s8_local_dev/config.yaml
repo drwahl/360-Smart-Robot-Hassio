@@ -1,5 +1,5 @@
 name: 360 S8 Local (dev)
-version: "0.5.2-dev.17"
+version: "0.5.3-dev.36"
 # GENERATED from addon/s8_local/config.yaml by scripts/sync_dev_addon.py; edit
 # the stable file and re-run the script. `version` is bumped by CI on every push
 # to main (.github/workflows/build.yml), which makes "Update" appear in HA.

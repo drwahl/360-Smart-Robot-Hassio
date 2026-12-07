@@ -63,6 +63,10 @@ add-on, so `127.0.0.1` reaches the bridge.
    - [![Import blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fdrwahl%2F360-Smart-Robot-Hassio%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fs8_local%2Fcleaning_finished.yaml) **Cleaning finished** ([source](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/blueprints/automation/s8_local/cleaning_finished.yaml))
 
    Details: [README → Blueprints](https://github.com/drwahl/360-Smart-Robot-Hassio#blueprints).
+3. **Read the integration guide**:
+   [docs/INTEGRATION.md](https://github.com/drwahl/360-Smart-Robot-Hassio/blob/main/docs/INTEGRATION.md)
+   lists every entity and action (with YAML examples), how data is updated, known
+   limitations, troubleshooting (debug logging, diagnostics, reconfigure) and removal.
 
 ## Routing
 

@@ -69,7 +69,6 @@ class AutoWakeSwitch(SwitchEntity):
     _attr_translation_key = 'auto_wake'
     _attr_unique_id = '360_s8_auto_wake'
     _attr_entity_category = EntityCategory.CONFIG
-    _attr_icon = 'mdi:alarm'
 
     def __init__(self, entry, coordinator):
         self.entry, self.coordinator = entry, coordinator

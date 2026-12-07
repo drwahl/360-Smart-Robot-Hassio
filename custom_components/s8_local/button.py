@@ -14,13 +14,12 @@ CONSUMABLES = {'filter': 'reset_filter', 'mainBrush': 'reset_main_brush', 'sideB
 class S8Button(S8Entity[S8Coordinator], ButtonEntity):
 
     def __init__(self, coordinator, key, translation_key, path, *, needs_commands=False, unverified=False,
-                 category=None, icon=None):
+                 category=None):
         super().__init__(coordinator)
         self.path, self.needs_commands, self.unverified = path, needs_commands, unverified
         self._attr_unique_id = f'360_s8_button_{key}'
         self._attr_translation_key = translation_key
         self._attr_entity_category = category
-        self._attr_icon = icon
 
     @property
     def available(self):
@@ -34,10 +33,10 @@ class S8Button(S8Entity[S8Coordinator], ButtonEntity):
 async def async_setup_entry(hass, entry: S8ConfigEntry, async_add_entities):
     c = entry.runtime_data.coordinator
     buttons = [S8Button(c, f'reset_{k}', v, f'/api/materials/{k}/reset',
-                        category=EntityCategory.CONFIG, icon='mdi:restore') for k, v in CONSUMABLES.items()]
+                        category=EntityCategory.CONFIG) for k, v in CONSUMABLES.items()]
     # Unverified actions (edge, spot, find, restart) stay unavailable unless the bridge runs
     # with S8_ENABLE_COMMANDS=true and S8_ENABLE_UNVERIFIED=true.
-    buttons += [S8Button(c, key, key, path, needs_commands=True, unverified=unverified, icon=icon,
+    buttons += [S8Button(c, key, key, path, needs_commands=True, unverified=unverified,
                          category=EntityCategory.CONFIG if config else None)
-                for key, (_name, path, unverified, icon, config) in ACTION_BUTTONS.items()]
+                for key, (path, unverified, config) in ACTION_BUTTONS.items()]
     async_add_entities(buttons)

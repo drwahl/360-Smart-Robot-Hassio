@@ -15,7 +15,6 @@ class S8Volume(S8Entity[S8Coordinator], NumberEntity):
     _attr_native_max_value = 10
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
-    _attr_icon = 'mdi:volume-high'
 
     def _status(self): return self.coordinator.data.get('status') or {}
 

@@ -35,3 +35,15 @@ async def test_every_entity_is_translated(hass, loaded) -> None:
             continue
         assert e.translation_key, e.entity_id
         assert 'name' in strings['entity'][e.domain][e.translation_key], e.entity_id
+
+
+async def test_icons_from_translations(hass, loaded) -> None:
+    """icon-translations: no hardcoded icons; every translated entity without a device class
+    has an icon in icons.json."""
+    icons = json.loads((Path(__file__).parent.parent / 'custom_components' / 's8_local'
+                        / 'icons.json').read_text())['entity']
+    reg = er.async_get(hass)
+    for e in er.async_entries_for_config_entry(reg, loaded.entry_id):
+        assert e.original_icon is None, e.entity_id
+        if e.translation_key and not e.original_device_class:
+            assert 'default' in icons[e.domain][e.translation_key], e.entity_id

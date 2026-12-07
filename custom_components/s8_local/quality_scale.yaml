@@ -129,7 +129,9 @@ rules:
   exception-translations:
     status: done
     comment: "Every HomeAssistantError/ServiceValidationError (and ConfigEntryNotReady/AuthFailed/UpdateFailed) is raised with translation_domain/translation_key; messages in strings.json `exceptions` (tests/test_exceptions.py checks all raise sites)."
-  icon-translations: todo
+  icon-translations:
+    status: done
+    comment: "icons.json gives every entity without a device class an icon by translation_key, state-based where useful (asleep, robot connected, error state, voice volume range, setting/schedule/DND switches); no hardcoded icons (tests/test_entity_ids.py)."
   reconfiguration-flow:
     status: done
     comment: "reconfigure step changes host/port/token (empty token keeps the current one), verifies them against the bridge and reloads; a manual entry's unique id follows the new host:port, another configured bridge aborts."

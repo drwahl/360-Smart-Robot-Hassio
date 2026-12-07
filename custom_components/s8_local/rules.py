@@ -18,10 +18,11 @@ def command_available(status, needs_commands=False, unverified=False):
     return True
 
 
-# Quick-action buttons: key -> (name, bridge path, unverified, icon, config category?)
+# Quick-action buttons: key (unique_id suffix and translation_key; names in strings.json,
+# icons in icons.json) -> (bridge path, unverified, config category?)
 ACTION_BUTTONS = {
-    'edge_clean': ('Edge clean', '/api/command/edge', True, 'mdi:border-outside', False),
-    'spot_clean': ('Spot clean', '/api/command/spot', True, 'mdi:target', False),
-    'find': ('Find robot', '/api/command/find', True, 'mdi:map-marker-question', False),
-    'reboot': ('Restart robot', '/api/command/reboot', True, 'mdi:restart', True),
+    'edge_clean': ('/api/command/edge', True, False),
+    'spot_clean': ('/api/command/spot', True, False),
+    'find': ('/api/command/find', True, False),
+    'reboot': ('/api/command/reboot', True, True),
 }

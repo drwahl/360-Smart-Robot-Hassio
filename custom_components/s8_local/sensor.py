@@ -71,7 +71,6 @@ class Events(S8Entity[S8Coordinator],SensorEntity):
     The last 25 are in the `events` attribute; the bridge keeps 30 days at /api/events."""
     _attr_translation_key='last_event'
     _attr_unique_id='360_s8_last_event'
-    _attr_icon='mdi:text-box-search-outline'
     def _ev(self): return self.coordinator.data.get('events') or []
     @property
     def native_value(self):
@@ -88,7 +87,6 @@ class Zones(S8Entity[S8Coordinator],SensorEntity):
     s8_local.delete_zone) and recent undo snapshots are attributes."""
     _attr_translation_key='restricted_zones'
     _attr_unique_id='360_s8_zones'
-    _attr_icon='mdi:vector-square-remove'
     def _z(self): return self.coordinator.data.get('zones') or {}
     @property
     def native_value(self): return len(self._z().get('zones') or [])
@@ -114,7 +112,6 @@ class LastClean(S8Entity[S8Coordinator],SensorEntity):
     _attr_translation_key='last_clean'
     _attr_unique_id='360_s8_last_clean'
     _attr_device_class='timestamp'
-    _attr_icon='mdi:history'
     def _runs(self): return self.coordinator.data.get('history') or []
     @property
     def native_value(self):

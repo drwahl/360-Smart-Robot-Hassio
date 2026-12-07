@@ -10,7 +10,7 @@ import rules  # noqa: E402
 class IntegrationRulesTests(unittest.TestCase):
     def test_find_and_reboot_buttons_gated_on_unverified(self):
         for key, path in (('find', '/api/command/find'), ('reboot', '/api/command/reboot')):
-            _, p, unverified, _, _ = rules.ACTION_BUTTONS[key]
+            p, unverified, _ = rules.ACTION_BUTTONS[key]
             self.assertEqual(p, path)
             self.assertTrue(unverified)
             self.assertFalse(rules.command_available({}, True, unverified))
@@ -18,7 +18,7 @@ class IntegrationRulesTests(unittest.TestCase):
             self.assertFalse(rules.command_available({'unverified_enabled': True}, True, unverified))
             self.assertTrue(rules.command_available({'commands_enabled': True, 'unverified_enabled': True},
                                                     True, unverified))
-        self.assertTrue(rules.ACTION_BUTTONS['reboot'][4])   # restart lives under configuration
+        self.assertTrue(rules.ACTION_BUTTONS['reboot'][2])   # restart lives under configuration
         self.assertTrue(rules.command_available(None))       # reset buttons need nothing
 
     def test_auto_wake_paths(self):

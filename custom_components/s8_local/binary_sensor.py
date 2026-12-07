@@ -30,7 +30,6 @@ class S8Asleep(S8Entity[S8Coordinator], BinarySensorEntity):
     """On while the robot is dormant: it ignores remote commands until woken physically."""
     _attr_translation_key = 'asleep'
     _attr_unique_id = '360_s8_asleep'
-    _attr_icon = 'mdi:sleep'
 
     @property
     def is_on(self):

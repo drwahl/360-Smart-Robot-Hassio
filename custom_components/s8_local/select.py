@@ -15,7 +15,7 @@ PARALLEL_UPDATES = 1  # one bridge request at a time
 
 
 class S8MapSelect(S8Entity[S8Coordinator], SelectEntity):
-    _attr_name = 'Multi-story map'
+    _attr_translation_key = 'multi_story_map'
     _attr_unique_id = '360_s8_multi_story_map'
     _attr_icon = 'mdi:layers-outline'
 

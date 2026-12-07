@@ -13,25 +13,26 @@ from .schedule import setup_dynamic
 
 PARALLEL_UPDATES = 1  # one bridge request at a time
 
-# key, name, status field (None = not reported by the S8 status), verified on S8
+# key, translation_key (name in strings.json), status field (None = not reported by the S8
+# status), verified on S8
 SWITCHES = [
-    ('auto_boost', 'Carpet boost', 'autoBoost', True),
-    ('led', 'Status LED', 'led', False),
-    ('soft_along_wall', 'Gentle edge cleaning', 'soft', False),
-    ('carpet_depth_clean', 'Carpet deep clean', None, False),
-    ('carpet_auto_recognize', 'Carpet recognition', None, False),
-    ('kitchen_last', 'Clean kitchen/bathroom last', None, False),
-    ('hallway_double', 'Clean hallways twice', None, False),
+    ('auto_boost', 'carpet_boost', 'autoBoost', True),
+    ('led', 'status_led', 'led', False),
+    ('soft_along_wall', 'gentle_edge_cleaning', 'soft', False),
+    ('carpet_depth_clean', 'carpet_deep_clean', None, False),
+    ('carpet_auto_recognize', 'carpet_recognition', None, False),
+    ('kitchen_last', 'clean_kitchen_bathroom_last', None, False),
+    ('hallway_double', 'clean_hallways_twice', None, False),
 ]
 
 
 class S8Switch(S8Entity[S8Coordinator], SwitchEntity):
     _attr_entity_category = EntityCategory.CONFIG
 
-    def __init__(self, coordinator, key, name, field, verified):
+    def __init__(self, coordinator, key, translation_key, field, verified):
         super().__init__(coordinator)
         self.key, self.field, self.verified = key, field, verified
-        self._attr_name = name
+        self._attr_translation_key = translation_key
         self._attr_unique_id = f'360_s8_setting_{key}'
         self._attr_assumed_state = field is None
         self._assumed = None
@@ -65,7 +66,7 @@ class AutoWakeSwitch(SwitchEntity):
     """Feature flag: wake a dormant robot (start, then pause: it may move briefly) before
     settings or schedule changes, instead of failing with 'robot is asleep'."""
     _attr_has_entity_name = True
-    _attr_name = 'Auto-wake'
+    _attr_translation_key = 'auto_wake'
     _attr_unique_id = '360_s8_auto_wake'
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = 'mdi:alarm'

@@ -27,6 +27,7 @@ def schedule_key(e, slot):
 class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     """Enable/disable one robot schedule. Identity is the bridge's stable schedule id, so deleting
     an earlier schedule doesn't move this switch onto another entry."""
+    _attr_translation_key = 'schedule'
     _attr_icon = 'mdi:calendar-clock'
 
     def __init__(self, coordinator, key):
@@ -74,6 +75,7 @@ class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
 
 class DndSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
     _attr_unique_id = '360_s8_do_not_disturb'
+    _attr_translation_key = 'do_not_disturb'
     _attr_icon = 'mdi:sleep'
 
     def _entry(self):

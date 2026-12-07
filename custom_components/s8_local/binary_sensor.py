@@ -7,7 +7,7 @@ PARALLEL_UPDATES = 0  # read-only; the coordinator polls
 
 
 class S8Problem(S8Entity[S8Coordinator], BinarySensorEntity):
-    _attr_name = 'Problem'
+    _attr_translation_key = 'problem'
     _attr_unique_id = '360_s8_problem'
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
 
@@ -28,7 +28,7 @@ class S8Problem(S8Entity[S8Coordinator], BinarySensorEntity):
 
 class S8Asleep(S8Entity[S8Coordinator], BinarySensorEntity):
     """On while the robot is dormant: it ignores remote commands until woken physically."""
-    _attr_name = 'Asleep'
+    _attr_translation_key = 'asleep'
     _attr_unique_id = '360_s8_asleep'
     _attr_icon = 'mdi:sleep'
 

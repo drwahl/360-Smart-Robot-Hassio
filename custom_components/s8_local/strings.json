@@ -55,6 +55,142 @@
       "reconfigure_successful": "The bridge settings were updated."
     }
   },
+  "entity": {
+    "binary_sensor": {
+      "problem": {
+        "name": "Problem"
+      },
+      "asleep": {
+        "name": "Asleep"
+      }
+    },
+    "button": {
+      "reset_filter": {
+        "name": "Reset filter counter"
+      },
+      "reset_main_brush": {
+        "name": "Reset main brush counter"
+      },
+      "reset_side_brush": {
+        "name": "Reset side brush counter"
+      },
+      "reset_sensor": {
+        "name": "Reset sensors counter"
+      },
+      "edge_clean": {
+        "name": "Edge clean"
+      },
+      "spot_clean": {
+        "name": "Spot clean"
+      },
+      "find": {
+        "name": "Find robot"
+      },
+      "reboot": {
+        "name": "Restart robot"
+      }
+    },
+    "camera": {
+      "map": {
+        "name": "Map"
+      }
+    },
+    "number": {
+      "voice_volume": {
+        "name": "Voice volume"
+      }
+    },
+    "select": {
+      "multi_story_map": {
+        "name": "Multi-story map"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      },
+      "mode": {
+        "name": "Mode"
+      },
+      "suction": {
+        "name": "Suction"
+      },
+      "water_level": {
+        "name": "Water level"
+      },
+      "current_clean_time": {
+        "name": "Current clean time"
+      },
+      "current_clean_area": {
+        "name": "Current clean area"
+      },
+      "error_state": {
+        "name": "Error state"
+      },
+      "active_multi_story_map": {
+        "name": "Active multi-story map"
+      },
+      "saved_map_count": {
+        "name": "Saved map count"
+      },
+      "robot_connected": {
+        "name": "Robot connected"
+      },
+      "filter_remaining": {
+        "name": "Filter remaining"
+      },
+      "main_brush_remaining": {
+        "name": "Mainbrush remaining"
+      },
+      "side_brush_remaining": {
+        "name": "Sidebrush remaining"
+      },
+      "sensor_remaining": {
+        "name": "Sensor remaining"
+      },
+      "last_event": {
+        "name": "Last event"
+      },
+      "restricted_zones": {
+        "name": "Restricted zones"
+      },
+      "last_clean": {
+        "name": "Last clean"
+      }
+    },
+    "switch": {
+      "carpet_boost": {
+        "name": "Carpet boost"
+      },
+      "status_led": {
+        "name": "Status LED"
+      },
+      "gentle_edge_cleaning": {
+        "name": "Gentle edge cleaning"
+      },
+      "carpet_deep_clean": {
+        "name": "Carpet deep clean"
+      },
+      "carpet_recognition": {
+        "name": "Carpet recognition"
+      },
+      "clean_kitchen_bathroom_last": {
+        "name": "Clean kitchen/bathroom last"
+      },
+      "clean_hallways_twice": {
+        "name": "Clean hallways twice"
+      },
+      "auto_wake": {
+        "name": "Auto-wake"
+      },
+      "schedule": {
+        "name": "Schedule"
+      },
+      "do_not_disturb": {
+        "name": "Do not disturb"
+      }
+    }
+  },
   "services": {
     "add_schedule": {
       "name": "Add schedule",

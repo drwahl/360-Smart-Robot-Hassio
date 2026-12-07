@@ -1,0 +1,37 @@
+"""Fresh-install entity ids are part of the public surface (dashboard strategy, blueprints,
+docs/dashboard.yaml): a fresh setup must keep producing exactly these unique_id -> entity_id
+pairs. Regenerate tests/fixtures/entity_ids.json only for a deliberate, documented change."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from homeassistant.helpers import entity_registry as er
+
+FIXTURE = Path(__file__).parent / 'fixtures' / 'entity_ids.json'
+
+
+async def test_fresh_install_entity_ids(hass, loaded) -> None:
+    reg = er.async_get(hass)
+    got = {e.unique_id: e.entity_id
+           for e in er.async_entries_for_config_entry(reg, loaded.entry_id)}
+    if os.environ.get('S8_WRITE_ENTITY_IDS'):
+        FIXTURE.write_text(json.dumps(dict(sorted(got.items())), indent=2) + '\n')
+    assert got == json.loads(FIXTURE.read_text())
+
+
+async def test_every_entity_is_translated(hass, loaded) -> None:
+    """entity-translations: every entity but the vacuum (named after the device) has a
+    translation_key whose English name is in strings.json."""
+    strings = json.loads((Path(__file__).parent.parent / 'custom_components' / 's8_local'
+                          / 'strings.json').read_text())
+    assert strings == json.loads((Path(__file__).parent.parent / 'custom_components' / 's8_local'
+                                  / 'translations' / 'en.json').read_text())
+    reg = er.async_get(hass)
+    for e in er.async_entries_for_config_entry(reg, loaded.entry_id):
+        if e.domain == 'vacuum':
+            assert e.translation_key is None and e.original_name is None
+            continue
+        assert e.translation_key, e.entity_id
+        assert 'name' in strings['entity'][e.domain][e.translation_key], e.entity_id

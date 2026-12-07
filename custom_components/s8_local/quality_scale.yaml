@@ -123,7 +123,9 @@ rules:
   entity-category: todo
   entity-device-class: todo
   entity-disabled-by-default: todo
-  entity-translations: todo
+  entity-translations:
+    status: done
+    comment: "Every entity has a translation_key with its name in strings.json/translations/en.json (the vacuum uses the device name, name=None). Schedule and do-not-disturb switches keep names built from the robot's data (time/days). tests/test_entity_ids.py pins the fresh-install entity ids."
   exception-translations:
     status: done
     comment: "Every HomeAssistantError/ServiceValidationError (and ConfigEntryNotReady/AuthFailed/UpdateFailed) is raised with translation_domain/translation_key; messages in strings.json `exceptions` (tests/test_exceptions.py checks all raise sites)."

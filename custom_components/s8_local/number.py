@@ -8,7 +8,7 @@ PARALLEL_UPDATES = 1  # one bridge request at a time
 
 
 class S8Volume(S8Entity[S8Coordinator], NumberEntity):
-    _attr_name = 'Voice volume'
+    _attr_translation_key = 'voice_volume'
     _attr_unique_id = '360_s8_setting_volume'
     _attr_entity_category = EntityCategory.CONFIG
     _attr_native_min_value = 0

@@ -8,7 +8,7 @@ PARALLEL_UPDATES = 1  # one image request at a time
 
 class S8Map(Camera):
     _attr_has_entity_name=True
-    _attr_name='Map'
+    _attr_translation_key='map'
     _attr_unique_id='360_s8_map'
     def __init__(self,coordinator:S8Coordinator):
         super().__init__()

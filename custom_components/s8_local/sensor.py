@@ -5,25 +5,30 @@ from .entity import S8Entity
 
 PARALLEL_UPDATES = 0  # read-only; the coordinator polls
 
+# unique_id key, translation_key (name in strings.json), status field, unit
 FIELDS = [
- ('battery','Battery','elec','%'),
- ('mode','Mode','mode',None),
- ('suction','Suction','windPower',None),
- ('water','Water level','water',None),
- ('clean_time','Current clean time','cleanTime',None),
- ('clean_area','Current clean area','cleanArea',None),
- ('last_error','Error state','errorState',None),
- ('active_floor','Active multi-story map','active_story',None),
- ('saved_floors','Saved map count','stories',None),
- ('robot_online','Robot connected','robot_connected',None),
+ ('battery','battery','elec','%'),
+ ('mode','mode','mode',None),
+ ('suction','suction','windPower',None),
+ ('water','water_level','water',None),
+ ('clean_time','current_clean_time','cleanTime',None),
+ ('clean_area','current_clean_area','cleanArea',None),
+ ('last_error','error_state','errorState',None),
+ ('active_floor','active_multi_story_map','active_story',None),
+ ('saved_floors','saved_map_count','stories',None),
+ ('robot_online','robot_connected','robot_connected',None),
 ]
+# Consumable key (bridge /api/materials, unique_id) -> translation_key. The English names
+# keep the old object ids (..._mainbrush_remaining, not ..._main_brush_remaining).
+MATERIALS = {'filter':'filter_remaining','mainBrush':'main_brush_remaining',
+             'sideBrush':'side_brush_remaining','sensor':'sensor_remaining'}
 
 class S8Sensor(S8Entity[S8Coordinator],SensorEntity):
-    def __init__(self,coordinator,key,name,field,unit):
+    def __init__(self,coordinator,key,translation_key,field,unit):
         super().__init__(coordinator)
         self.key=key;self.field=field
         self._attr_unique_id=f'360_s8_{key}'
-        self._attr_name=name
+        self._attr_translation_key=translation_key
         self._attr_native_unit_of_measurement=unit
         if key=='battery': self._attr_device_class='battery'
     @property
@@ -43,7 +48,7 @@ class MaterialSensor(S8Entity[S8Coordinator],SensorEntity):
         super().__init__(coordinator)
         self.name_key=name
         self._attr_unique_id=f'360_s8_{name}_remaining'
-        self._attr_name=f'{name} remaining'
+        self._attr_translation_key=MATERIALS[name]
         self._attr_native_unit_of_measurement='%'
     @property
     def native_value(self): return self.coordinator.data['materials'].get(self.name_key,{}).get('remaining_percent')
@@ -57,14 +62,14 @@ async def async_setup_entry(hass,entry:S8ConfigEntry,async_add_entities):
     coord=entry.runtime_data.coordinator
     _rename_legacy_entity_ids(hass)
     async_add_entities([S8Sensor(coord,*args) for args in FIELDS]+[
-        MaterialSensor(coord,name) for name in ('filter','mainBrush','sideBrush','sensor')]+
+        MaterialSensor(coord,name) for name in MATERIALS]+
         [LastClean(coord), Zones(coord), Events(coord)])
 
 
 class Events(S8Entity[S8Coordinator],SensorEntity):
     """Latest robot event (mode/map changes, notices, commands from HA or the 360 app).
     The last 25 are in the `events` attribute; the bridge keeps 30 days at /api/events."""
-    _attr_name='Last event'
+    _attr_translation_key='last_event'
     _attr_unique_id='360_s8_last_event'
     _attr_icon='mdi:text-box-search-outline'
     def _ev(self): return self.coordinator.data.get('events') or []
@@ -81,7 +86,7 @@ class Events(S8Entity[S8Coordinator],SensorEntity):
 class Zones(S8Entity[S8Coordinator],SensorEntity):
     """Number of no-go zones / mop-only zones / virtual walls; the list (with ids for
     s8_local.delete_zone) and recent undo snapshots are attributes."""
-    _attr_name='Restricted zones'
+    _attr_translation_key='restricted_zones'
     _attr_unique_id='360_s8_zones'
     _attr_icon='mdi:vector-square-remove'
     def _z(self): return self.coordinator.data.get('zones') or {}
@@ -106,7 +111,7 @@ def _rename_legacy_entity_ids(hass):
 
 class LastClean(S8Entity[S8Coordinator],SensorEntity):
     """Most recent cleaning run recorded by the bridge (local history)."""
-    _attr_name='Last clean'
+    _attr_translation_key='last_clean'
     _attr_unique_id='360_s8_last_clean'
     _attr_device_class='timestamp'
     _attr_icon='mdi:history'

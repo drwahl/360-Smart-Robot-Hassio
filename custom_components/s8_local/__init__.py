@@ -53,10 +53,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: S8ConfigEntry) -> bool:
         await coordinator.get('/api/status')
     except aiohttp.ClientResponseError as exc:
         if exc.status in AUTH_FAILED:
-            raise ConfigEntryAuthFailed(f'bridge rejected the token ({exc.status})') from exc
-        raise ConfigEntryNotReady(f'bridge error {exc.status}') from exc
+            raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key='auth_failed',
+                                        translation_placeholders={'status': str(exc.status)}) from exc
+        raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key='bridge_http_error',
+                                  translation_placeholders={'status': str(exc.status)}) from exc
     except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-        raise ConfigEntryNotReady(f'cannot reach the bridge at {coordinator.base}: {exc}') from exc
+        raise ConfigEntryNotReady(translation_domain=DOMAIN, translation_key='cannot_connect',
+                                  translation_placeholders={'url': coordinator.base,
+                                                            'error': str(exc)}) from exc
     await coordinator.async_config_entry_first_refresh()
     schedule = ScheduleCoordinator(hass, entry, coordinator)
     await schedule.async_refresh()  # don't fail setup if the robot is briefly offline

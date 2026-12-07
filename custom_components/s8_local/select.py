@@ -5,6 +5,7 @@ The bridge's /api/stories already hides throwaway/stale maps (see `visible` /
 import logging
 from homeassistant.components.select import SelectEntity
 from homeassistant.exceptions import ServiceValidationError
+from .const import DOMAIN
 from .coordinator import S8ConfigEntry, S8Coordinator
 from .entity import S8Entity
 from .story_list import selectable, label
@@ -50,7 +51,9 @@ class S8MapSelect(S8Entity[S8Coordinator], SelectEntity):
 
     async def async_select_option(self, option):
         target = next((s for s in self._stories() if self._label(s) == option), None)
-        if not target: raise ServiceValidationError(f'360 S8: unknown map {option}')
+        if not target:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='unknown_map',
+                                         translation_placeholders={'option': option})
         if target['active']: return
         await self.coordinator.command(f"/api/stories/{target['story_id']}/restore",
                                        what='map change refused')

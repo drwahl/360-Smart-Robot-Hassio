@@ -268,5 +268,70 @@
       "title": "The `s8_local:` YAML configuration is deprecated",
       "description": "The `s8_local:` block in configuration.yaml is no longer used: the 360 S8 Local integration is configured in the UI (the add-on is discovered automatically, or add it under Settings → Devices & services). Any existing setup has already been imported.\n\nRemove the `s8_local:` block from configuration.yaml and restart Home Assistant to fix this issue."
     }
+  },
+  "exceptions": {
+    "entry_not_found": {
+      "message": "360 S8: config entry {entry_id} not found."
+    },
+    "entry_not_loaded": {
+      "message": "360 S8: config entry {title} is not loaded."
+    },
+    "not_loaded": {
+      "message": "360 S8 is not set up or not loaded."
+    },
+    "multiple_entries": {
+      "message": "More than one 360 S8 is set up: give config_entry_id."
+    },
+    "bridge_refused": {
+      "message": "{what}: {message}"
+    },
+    "bridge_unreachable": {
+      "message": "{what}: bridge unreachable ({error})"
+    },
+    "auth_failed": {
+      "message": "The bridge rejected the token ({status})."
+    },
+    "bridge_http_error": {
+      "message": "The bridge answered with error {status}."
+    },
+    "cannot_connect": {
+      "message": "Cannot reach the bridge at {url}: {error}"
+    },
+    "update_failed": {
+      "message": "The local bridge is unavailable: {error}"
+    },
+    "schedule_unavailable": {
+      "message": "The robot's schedules are unavailable: {error}"
+    },
+    "schedule_gone": {
+      "message": "360 S8: this schedule no longer exists."
+    },
+    "unknown_map": {
+      "message": "360 S8: unknown map {option}."
+    },
+    "unknown_fan_speed": {
+      "message": "360 S8: unknown fan speed {fan_speed}."
+    },
+    "room_ids_integers": {
+      "message": "360 S8: room ids must be integers."
+    },
+    "no_schedule": {
+      "message": "360 S8: no schedule #{number}."
+    },
+    "no_single_map": {
+      "message": "360 S8: no single saved map matches \"{target}\"."
+    },
+    "no_single_room": {
+      "message": "360 S8: no single room named \"{target}\"."
+    },
+    "schedule_timing": {
+      "message": "360 S8: give either time (+ days) for a repeating schedule or at for a one-off."
+    },
+    "no_zone_snapshot": {
+      "message": "360 S8: no zone changes to undo."
+    },
+    "room_settings_missing": {
+      "message": "360 S8: give suction, water and/or passes."
+    }
   }
 }

@@ -42,23 +42,29 @@ def async_get_data(hass: HomeAssistant, config_entry_id: str | None = None) -> S
     if config_entry_id:
         entry = hass.config_entries.async_get_entry(config_entry_id)
         if entry is None or entry.domain != DOMAIN:
-            raise ServiceValidationError(f'360 S8: config entry {config_entry_id} not found')
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='entry_not_found',
+                                         translation_placeholders={'entry_id': config_entry_id})
         if entry.state is not ConfigEntryState.LOADED:
-            raise ServiceValidationError(f'360 S8: config entry {entry.title} is not loaded')
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='entry_not_loaded',
+                                         translation_placeholders={'title': entry.title})
         return entry.runtime_data
     entries = hass.config_entries.async_loaded_entries(DOMAIN)
     if not entries:
-        raise ServiceValidationError('360 S8 is not set up or not loaded')
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key='not_loaded')
     if len(entries) > 1:
-        raise ServiceValidationError('More than one 360 S8 is set up: give config_entry_id')
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key='multiple_entries')
     return entries[0].runtime_data
 
 
 def bridge_error(exc: Exception, what: str = '360 S8') -> HomeAssistantError:
     """HomeAssistantError for a failed bridge request (refusal message or connection problem)."""
     if isinstance(exc, aiohttp.ClientResponseError):
-        return HomeAssistantError(f'{what}: {exc.message or exc.status}')
-    return HomeAssistantError(f'{what}: bridge unreachable ({exc or type(exc).__name__})')
+        return HomeAssistantError(translation_domain=DOMAIN, translation_key='bridge_refused',
+                                  translation_placeholders={'what': what,
+                                                            'message': str(exc.message or exc.status)})
+    return HomeAssistantError(translation_domain=DOMAIN, translation_key='bridge_unreachable',
+                              translation_placeholders={'what': what,
+                                                        'error': str(exc or type(exc).__name__)})
 
 
 class S8Coordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -128,10 +134,13 @@ class S8Coordinator(DataUpdateCoordinator[dict[str, Any]]):
             rooms = await self._optional('/api/rooms/settings', None)  # no map yet / older bridge
         except aiohttp.ClientResponseError as exc:
             if exc.status in AUTH_FAILED:
-                raise ConfigEntryAuthFailed(f'bridge rejected the token ({exc.status})') from exc
-            raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
+                raise ConfigEntryAuthFailed(translation_domain=DOMAIN, translation_key='auth_failed',
+                                            translation_placeholders={'status': str(exc.status)}) from exc
+            raise UpdateFailed(translation_domain=DOMAIN, translation_key='update_failed',
+                               translation_placeholders={'error': str(exc)}) from exc
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-            raise UpdateFailed(f'local bridge unavailable: {exc}') from exc
+            raise UpdateFailed(translation_domain=DOMAIN, translation_key='update_failed',
+                               translation_placeholders={'error': str(exc)}) from exc
         self._log_robot_link(status)
         return {'status': status, 'materials': materials, 'maps': maps, 'stories': stories,
                 'alerts': alerts, 'all_stories': all_stories, 'history': history, 'zones': zones,
@@ -219,11 +228,13 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # out or the robot is asleep. Keep the last known schedule instead of going unavailable.
             if self.data and exc.status == 503:
                 return self.data
-            raise UpdateFailed(f'schedule unavailable: {exc.message or exc.status}') from exc
+            raise UpdateFailed(translation_domain=DOMAIN, translation_key='schedule_unavailable',
+                               translation_placeholders={'error': str(exc.message or exc.status)}) from exc
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             if self.data:
                 return self.data
-            raise UpdateFailed(f'schedule unavailable: {exc}') from exc
+            raise UpdateFailed(translation_domain=DOMAIN, translation_key='schedule_unavailable',
+                               translation_placeholders={'error': str(exc)}) from exc
 
     async def change(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         view = await self.bridge.command(path, body or {}, timeout=150, what='360 S8 schedule',

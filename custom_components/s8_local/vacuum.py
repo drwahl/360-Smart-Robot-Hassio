@@ -4,6 +4,7 @@ from homeassistant.components.vacuum import (Segment, StateVacuumEntity, VacuumA
                                              VacuumEntityFeature)
 import aiohttp
 from homeassistant.exceptions import ServiceValidationError
+from .const import DOMAIN
 from .coordinator import S8ConfigEntry, S8Coordinator, bridge_error
 from .entity import S8Entity
 
@@ -95,7 +96,9 @@ class S8Vacuum(S8Entity[S8Coordinator], StateVacuumEntity):
         await self._send('/api/command/spot')
 
     async def async_set_fan_speed(self, fan_speed, **kwargs):
-        if fan_speed not in FAN_SPEEDS: raise ServiceValidationError(f'360 S8: unknown fan speed {fan_speed}')
+        if fan_speed not in FAN_SPEEDS:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='unknown_fan_speed',
+                                         translation_placeholders={'fan_speed': str(fan_speed)})
         await self._send('/api/setting/suction', {'value': fan_speed})
 
     async def async_get_segments(self):
@@ -107,7 +110,9 @@ class S8Vacuum(S8Entity[S8Coordinator], StateVacuumEntity):
 
     async def async_clean_segments(self, segment_ids, **kwargs):
         try: ids = [int(i) for i in segment_ids]
-        except ValueError as exc: raise ServiceValidationError('360 S8: room ids must be integers') from exc
+        except ValueError as exc:
+            raise ServiceValidationError(translation_domain=DOMAIN,
+                                         translation_key='room_ids_integers') from exc
         await self._send(room_clean_path(self._status()), {'rooms': ids})
 
     async def async_send_command(self, command, params=None, **kwargs):

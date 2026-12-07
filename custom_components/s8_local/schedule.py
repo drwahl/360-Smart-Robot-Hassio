@@ -65,7 +65,7 @@ class ScheduleSwitch(S8Entity[ScheduleCoordinator], SwitchEntity):
 
     async def _set(self, on):
         e = self._entry()
-        if not e: raise ServiceValidationError('360 S8: schedule no longer exists')
+        if not e: raise ServiceValidationError(translation_domain=DOMAIN, translation_key='schedule_gone')
         await self.coordinator.change(f"/api/schedule/{e['index']}/update", {'enabled': on})
 
     async def async_turn_on(self, **kw): await self._set(True)

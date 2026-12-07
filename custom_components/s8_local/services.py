@@ -92,7 +92,8 @@ def _schedule_index(sched: ScheduleCoordinator, n: int) -> int:
     entries = (sched.data or {}).get('entries') or []
     cleaning = [e for e in entries if e['type'] != 'do_not_disturb']
     if not 1 <= n <= len(cleaning):
-        raise ServiceValidationError(f'360 S8: no schedule #{n}')
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_schedule',
+                                     translation_placeholders={'number': str(n)})
     return cleaning[n - 1]['index']
 
 
@@ -102,7 +103,8 @@ def _match_map(bridge: S8Coordinator, target: str | None) -> str:
     stories = data.get('all_stories') or data.get('stories') or []
     match = find_map(stories, target)
     if len(match) != 1:
-        raise ServiceValidationError(f'360 S8: no single saved map matches {target!r}')
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_single_map',
+                                     translation_placeholders={'target': str(target or '')})
     return match[0]['story_id']
 
 
@@ -114,7 +116,8 @@ def _room_id(bridge: S8Coordinator, value: Any) -> int:
     rooms = ((bridge.data or {}).get('rooms') or {}).get('rooms') or []
     match = [r for r in rooms if r['name'].casefold() == target.casefold()]
     if len(match) != 1:
-        raise ServiceValidationError(f'360 S8: no single room named {target!r}')
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_single_room',
+                                     translation_placeholders={'target': target})
     return match[0]['id']
 
 
@@ -127,7 +130,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         sched = _sched(hass, call)
         b = _body(call)
         if ('time' in b) == ('at' in b):
-            raise ServiceValidationError('360 S8: give either time+days (repeating) or at (one-off)')
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='schedule_timing')
         if 'time' in b and 'days' not in b:
             b['days'] = list(ALL_DAYS)
         await sched.change('/api/schedule/add', b)
@@ -165,7 +168,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if snap is None:
             snaps = ((bridge.data or {}).get('zones') or {}).get('snapshots') or []
             if not snaps:
-                raise ServiceValidationError('360 S8: no zone changes to undo')
+                raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_zone_snapshot')
             snap = snaps[0]['id']
         await bridge.command(f'/api/zones/restore/{snap}', {}, timeout=60, what='360 S8 zones')
 
@@ -177,7 +180,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         match = ([s for s in stories if target in (s['story_id'], s['name'])] if target
                  else [s for s in stories if s.get('active')])
         if len(match) != 1:
-            raise ServiceValidationError(f'360 S8: no single saved map matches {target!r}')
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='no_single_map',
+                                         translation_placeholders={'target': str(target or '')})
         await bridge.command(f"/api/stories/{match[0]['story_id']}/name", {'name': call.data['name']})
 
     # ---- pinned "home" maps and hiding stale maps (bridge metadata only) ----
@@ -206,7 +210,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         bridge = _bridge(hass, call)
         body = {k: call.data[k] for k in ('suction', 'water', 'passes', 'name') if k in call.data}
         if not body:
-            raise ServiceValidationError('360 S8: give suction, water and/or passes')
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key='room_settings_missing')
         await bridge.command(f"/api/rooms/{_room_id(bridge, call.data['room'])}", body,
                              timeout=90, what='360 S8 rooms')
 

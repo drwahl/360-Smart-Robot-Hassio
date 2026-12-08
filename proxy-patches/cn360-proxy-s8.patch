@@ -1,10 +1,15 @@
 diff --git a/python/EchoServer.py b/python/EchoServer.py
-index 32583ac..4ba4807 100644
+index 32583ac..cb9a84a 100644
 --- a/python/EchoServer.py
 +++ b/python/EchoServer.py
-@@ -6,9 +6,14 @@ from PacketParser import Server_Packet
+@@ -3,12 +3,18 @@ from TCPServer import TCPSocketServer
+ import json
+ import uuid
+ from PacketParser import Server_Packet
++from RobotPush import Observer
  import logging
- from socket import socket
+-from socket import socket
++from socket import socket, SHUT_RDWR
  import os
 +import threading
 +import time
@@ -17,7 +22,14 @@ index 32583ac..4ba4807 100644
  
  class EchoServer:
    
-@@ -32,6 +37,8 @@ class EchoServer:
+@@ -26,12 +32,15 @@ class EchoServer:
+     self.cloud_connected: bool = False
+     
+     self.local_ack_nr: list[int] = []
++    self.robot_observer = Observer()
+     self.product_id: int = None
+     
+     self._load_push_key()
      self._load_product_id()
      
      self.cloud_client: TCPSocketClient = None
@@ -26,7 +38,7 @@ index 32583ac..4ba4807 100644
      self.robot_socket: TCPSocketServer = TCPSocketServer(os.environ.get("LOCAL_PROXY_IP", "0.0.0.0"), int(os.environ.get("ROBOT_PORT", "80")), loggerName="RobotSocketServer")
      self.robot_socket.add_data_listener(self._handle_robot_data)
      self.robot_socket.add_connection_listener(self._handle_robot_connection)
-@@ -72,17 +79,27 @@ class EchoServer:
+@@ -72,17 +81,27 @@ class EchoServer:
        _LOGGER.error(f"Error loading product ID: {e}")
    
    def set_remote_server(self, host, port) -> None:
@@ -65,10 +77,11 @@ index 32583ac..4ba4807 100644
    def set_push_key(self, push_key: str) -> None:
      """Set and save the push key"""
      self.push_key = push_key
-@@ -117,18 +134,27 @@ class EchoServer:
+@@ -116,19 +135,28 @@ class EchoServer:
+     if connected:
        self.update_local_control(None)
      
-   def _handle_local_data(self, message: bytes) -> None:
+-  def _handle_local_data(self, message: bytes) -> None:
 -    """Handle messages from local control"""
 -    message_str = message.decode("utf-8")
 -    if "}{" in message_str:
@@ -79,6 +92,7 @@ index 32583ac..4ba4807 100644
 -        self._handle_local_data(msg.encode("utf-8"))
 -      return
 -    
++  def _handle_local_data(self, message: bytes, client=None) -> None:
 +    """Handle bytes from local control. Reads arrive in 1 KiB chunks, so buffer and
 +    decode complete JSON objects (possibly several, possibly split across reads)."""
 +    buf = getattr(self, "_local_rx", "") + message.decode("utf-8", errors="replace")
@@ -104,7 +118,7 @@ index 32583ac..4ba4807 100644
        
        data = {
          "data": json.dumps(user_data.get("data", {})),
-@@ -153,7 +179,7 @@ class EchoServer:
+@@ -153,7 +181,7 @@ class EchoServer:
        self.robot_socket.send_data(to_send)
        _LOGGER.debug("Forwarded local control message to robot")
      except Exception as e:
@@ -113,18 +127,25 @@ index 32583ac..4ba4807 100644
        
    def update_local_control(self, toSend: dict = None, origin: str = "robot") -> None:
      """Update local control connection status"""
-@@ -184,29 +210,68 @@ class EchoServer:
+@@ -184,29 +212,84 @@ class EchoServer:
      else:
        _LOGGER.warning(f"Disconnected from remote server {self.remote_ip}:{self.remote_port}")
      self.update_local_control()
 -    
 -  def _connect_cloud_server(self):
 +    if not connected and not self._reconfiguring_cloud and self.robot_connected and self.remote_ip:
-+      threading.Thread(target=self._reconnect_cloud, daemon=True).start()
++      if CLOUD_MODE == "off":
++        # The cloud socket has lost the robot's login. Reconnecting only this socket
++        # leaves an unauthenticated cloud session for minutes. Make the robot log in
++        # again instead; it will fetch /list/get and establish both sides together.
++        for client in list(self.robot_socket.clients):
++          if self._real_robot_client(client):
++            try: client.shutdown(SHUT_RDWR)
++            except OSError: pass
++      else:
++        threading.Thread(target=self._reconnect_cloud, daemon=True).start()
 +
-+  def _reconnect_cloud(self):
-+    if not self._cloud_reconnect_lock.acquire(blocking=False):
-+      return
++  def _real_robot_client(self, client):
      try:
 -      self.cloud_client = TCPSocketClient(self.remote_ip, self.remote_port, loggerName="CloudSocket")
 -      self.cloud_client.set_data_listener(self._handle_cloud_data)
@@ -139,6 +160,15 @@ index 32583ac..4ba4807 100644
 -      _LOGGER.error(f"Error connecting to remote server: {e}")
 -      raise
 -    
++      ip = client.getpeername()[0]
++      return ip not in (os.environ.get('LOCAL_PROXY_IP', '127.0.0.1'), '127.0.0.1')
++    except OSError:
++      return False
++
++  def _reconnect_cloud(self):
++    if not self._cloud_reconnect_lock.acquire(blocking=False):
++      return
++    try:
 +      delay = 1
 +      while self.robot_connected and not self.cloud_connected and self.remote_ip:
 +        time.sleep(delay)
@@ -200,9 +230,18 @@ index 32583ac..4ba4807 100644
      try:
        packet = Server_Packet(message, self.push_key)
        if packet.type != 0x0003:
-@@ -250,17 +315,32 @@ class EchoServer:
-     self.robot_connected = connected
+@@ -247,20 +330,48 @@ class EchoServer:
+   # Robot Server functions  
+   
+   def _handle_robot_connection(self, client, connected) -> None:
+-    self.robot_connected = connected
++    # A redirected :443 connection comes from our own host and can close while the
++    # robot's real :80 push socket remains open. Never let it change link state.
++    if not self._real_robot_client(client):
++      _LOGGER.debug("Ignoring auxiliary local push connection")
++      return
      if connected:
++      self.robot_connected = True
        _LOGGER.info("Robot connected")
 -      if not self.cloud_connected:
 +      if CLOUD_MODE == "local":
@@ -218,23 +257,33 @@ index 32583ac..4ba4807 100644
          _LOGGER.info("Connecting to remote server")
          self._connect_cloud_server()
      else:
++      self.robot_observer.forget(client)
++      # The server invokes disconnect listeners before removing the socket.
++      self.robot_connected = any(self._real_robot_client(c) and c is not client
++                                 for c in self.robot_socket.clients)
        _LOGGER.warning("Robot disconnected")
-+      if self.cloud_client:
-+        self.cloud_client.disconnect()
-+      self.cloud_connected = False
++      if not self.robot_connected:
++        if self.cloud_client:
++          self.cloud_client.disconnect()
++        self.cloud_connected = False
        
      _LOGGER.info("------------------------------------------------")
      self.update_local_control()
      
-   def _handle_robot_data(self, message: bytes) -> None:
-     """Handle messages from robot clients"""
+-  def _handle_robot_data(self, message: bytes) -> None:
+-    """Handle messages from robot clients"""
++  def _handle_robot_data(self, message: bytes, client=None) -> None:
++    """Relay bytes unchanged; observe complete robot data frames for missed alerts."""
++    if client is not None and self._real_robot_client(client):
++      for event in self.robot_observer.feed(client, message, self.push_key):
++        self.update_local_control(event, origin="robot")
 +    if CLOUD_MODE != "off" and not self.cloud_connected:
 +      self._answer_robot_locally(message)
 +      return
      if not self.cloud_client:
        _LOGGER.error("No server connected, cannot forward client message")
        raise Exception("No server connected")
-@@ -276,3 +356,36 @@ class EchoServer:
+@@ -276,3 +387,36 @@ class EchoServer:
    
      self.cloud_client.send_data(message)
      _LOGGER.debug(f"Forwarded message to server: {len(message)} bytes")
@@ -548,182 +597,6 @@ index 24a4ce4..f6f672c 100644
      _LOGGER.debug(f"Robot got static file response for file: {filepath}")
      os.makedirs(os.path.dirname(filepath), exist_ok=True)
      with open(filepath, "w") as f:
-diff --git a/python/PushSteering.py b/python/PushSteering.py
-new file mode 100644
-index 0000000..0723582
---- /dev/null
-+++ b/python/PushSteering.py
-@@ -0,0 +1,84 @@
-+"""Steer the S8 away from the TLS (port 443) push channel.
-+
-+/list/get answers with newline-separated "<host>:<port>" push endpoints, e.g. a TLS
-+"<a>:443" first and a plain "<b>:80" second. When the TLS channel is used, local
-+commands cannot be injected until the robot falls back to port 80. With
-+S8_FORCE_PLAIN_PUSH (default true) only plain port-80 endpoints are kept; if 360 sent
-+none, each :443 entry is rewritten to the same host on :80.
-+"""
-+import logging
-+import os
-+
-+_LOGGER = logging.getLogger(__name__)
-+
-+PLAIN_PORT = 80
-+TLS_PORT = 443
-+
-+
-+def enabled() -> bool:
-+  return os.environ.get("S8_FORCE_PLAIN_PUSH", "true").strip().lower() not in ("0", "false", "no", "off")
-+
-+
-+def parse(text: str) -> list:
-+  """[(host, port)] for every well-formed "host:port" line, in order."""
-+  out = []
-+  for line in (text or "").splitlines():
-+    host, sep, port = line.strip().rpartition(":")
-+    if sep and host and port.isdigit():
-+      out.append((host, int(port)))
-+  return out
-+
-+
-+def plain_endpoints(text: str) -> list:
-+  """Endpoints with :443 removed (or turned into :80 if nothing else is left), deduped."""
-+  eps = parse(text)
-+  plain = [e for e in eps if e[1] != TLS_PORT]
-+  if not plain:
-+    plain = [(h, PLAIN_PORT) for h, p in eps if p == TLS_PORT]
-+  seen, out = set(), []
-+  for e in plain:
-+    if e not in seen:
-+      seen.add(e)
-+      out.append(e)
-+  return out
-+
-+
-+def steer(text: str, force=None) -> str:
-+  """Rewritten /list/get body (same newline layout); unchanged if disabled or no change."""
-+  if force is None:
-+    force = enabled()
-+  eps = parse(text)
-+  if not force or not any(p == TLS_PORT for _, p in eps):
-+    return text
-+  plain = plain_endpoints(text)
-+  dropped = [f"{h}:{p}" for h, p in eps if p == TLS_PORT]
-+  if any(p != TLS_PORT for _, p in eps):
-+    _LOGGER.warning(f"S8_FORCE_PLAIN_PUSH: dropping TLS push endpoint(s) {dropped}")
-+  else:
-+    _LOGGER.warning(f"S8_FORCE_PLAIN_PUSH: no plain endpoint offered; rewriting {dropped} to :{PLAIN_PORT}")
-+  # Keep the two-line layout the robot expects (primary + backup).
-+  lines = [f"{h}:{p}" for h, p in plain]
-+  if len(lines) == 1 and len(eps) > 1:
-+    lines.append(lines[0])
-+  return "\n".join(lines)
-+
-+
-+def is_push_ip(host, push_ips) -> bool:
-+  return bool(host) and (host in (push_ips or ()) or host.startswith("101.198.") or host == "104.192.110.240")
-+
-+
-+def looks_like_tls(data: bytes) -> bool:
-+  """TLS record header (ClientHello): 0x16 0x03 0x00-0x03."""
-+  return len(data) > 2 and data[0] == 0x16 and data[1] == 0x03 and data[2] <= 0x03
-+
-+
-+def tls_port_decision(addr, data: bytes, push_ips, force=None) -> str:
-+  """For a robot connection to a push IP on :443: "redirect" (plain push protocol, send it
-+  to the local listener) or "pass" (TLS, too short to tell, or not a push IP)."""
-+  if force is None:
-+    force = enabled()
-+  if not force or not addr or addr[1] != TLS_PORT or not is_push_ip(addr[0], push_ips):
-+    return "pass"
-+  if len(data) < 3 or looks_like_tls(data):
-+    return "pass"
-+  return "redirect"
-diff --git a/python/StoryFiles.py b/python/StoryFiles.py
-new file mode 100644
-index 0000000..575a437
---- /dev/null
-+++ b/python/StoryFiles.py
-@@ -0,0 +1,80 @@
-+"""Multi-story map file capture and local serving for the S8.
-+
-+On a cloud-initiated changeMap (infoType 21025) the robot downloads an opaque gzip
-+blob from Aliyun OSS (`usw-clean-smartiot.oss-*.aliyuncs.com/<cleanId>?...`).
-+This module:
-+  * captures every such download into STORY_DIR/<cleanId>.gz (+ .md5), and
-+  * serves a locally stored copy when the robot requests the reserved local URL
-+    https://<OSS host>/<cleanId>?s8local=1, so restore works without 360's OSS.
-+The robot already trusts the mitm CA for that host, so we keep HTTPS + real hostname.
-+"""
-+import hashlib
-+import json
-+import logging
-+import os
-+import re
-+import time
-+from mitmproxy import http
-+
-+_LOGGER = logging.getLogger(__name__)
-+STORY_DIR = os.environ.get("STORY_DIR", "/root/data/stories")
-+OSS_HOST = re.compile(r"^[a-z0-9-]+-clean-smartiot\.oss-[a-z0-9-]+\.aliyuncs\.com$")
-+CLEAN_ID = re.compile(r"^/([A-Za-z0-9]+-\d{1,12})$")
-+
-+
-+def _match(flow: http.HTTPFlow):
-+    if flow.request.method != "GET" or not OSS_HOST.match(flow.request.pretty_host):
-+        return None
-+    m = CLEAN_ID.match(flow.request.path.split("?", 1)[0])
-+    return m.group(1) if m else None
-+
-+
-+def request(flow: http.HTTPFlow) -> bool:
-+    """Serve a local copy for local-restore URLs. Returns True if handled."""
-+    clean_id = _match(flow)
-+    if not clean_id or flow.request.query.get("s8local") != "1":
-+        return False
-+    path = os.path.join(STORY_DIR, clean_id + ".gz")
-+    if not os.path.isfile(path):
-+        _LOGGER.error(f"Local story file missing for {clean_id}")
-+        flow.response = http.Response.make(404, b"not found")
-+        return True
-+    blob = open(path, "rb").read()
-+    flow.response = http.Response.make(200, blob, {
-+        "Content-Type": "application/octet-stream",
-+        "ETag": '"' + hashlib.md5(blob).hexdigest().upper() + '"',
-+        "X-S8-Local": "1"})
-+    _LOGGER.warning(f"Served local story file {clean_id} ({len(blob)} bytes)")
-+    return True
-+
-+
-+def response(flow: http.HTTPFlow) -> None:
-+    """Capture story files the robot fetches from 360's OSS."""
-+    clean_id = _match(flow)
-+    if not clean_id or not flow.response or flow.response.status_code != 200:
-+        return
-+    if flow.response.headers.get("X-S8-Local") == "1":
-+        return
-+    blob = flow.response.get_content(strict=False) or b""
-+    if not blob.startswith(b"\x1f\x8b"):
-+        _LOGGER.warning(f"Story download for {clean_id} is not gzip; not stored")
-+        return
-+    md5 = hashlib.md5(blob).hexdigest()
-+    etag = flow.response.headers.get("ETag", "").strip('"').lower()
-+    if etag and etag != md5:
-+        _LOGGER.error(f"Story download md5 {md5} != ETag {etag}; not stored")
-+        return
-+    os.makedirs(STORY_DIR, mode=0o700, exist_ok=True)
-+    tmp = os.path.join(STORY_DIR, f".{clean_id}.tmp")
-+    with open(tmp, "wb") as f:
-+        f.write(blob)
-+    os.chmod(tmp, 0o600)
-+    os.replace(tmp, os.path.join(STORY_DIR, clean_id + ".gz"))
-+    # Non-secret sidecar so the (unprivileged) bridge can list restorable stories.
-+    meta = os.path.join(STORY_DIR, clean_id + ".json")
-+    with open(meta + ".tmp", "w") as f:
-+        json.dump({"clean_id": clean_id, "md5": md5, "size": len(blob),
-+                   "host": flow.request.pretty_host, "captured_at": int(time.time())}, f)
-+    os.chmod(meta + ".tmp", 0o644)
-+    os.replace(meta + ".tmp", meta)
-+    _LOGGER.warning(f"Captured story file {clean_id} ({len(blob)} bytes, md5 {md5})")
 diff --git a/python/TCPClient.py b/python/TCPClient.py
 index 9e61170..2f1bef6 100644
 --- a/python/TCPClient.py
@@ -789,6 +662,19 @@ index 9e61170..2f1bef6 100644
          except Exception as e:
              self.logger.error(f"Error closing socket: {e}")
 \ No newline at end of file
+diff --git a/python/TCPServer.py b/python/TCPServer.py
+index 740ef28..43c2c01 100644
+--- a/python/TCPServer.py
++++ b/python/TCPServer.py
+@@ -79,7 +79,7 @@ class TCPSocketServer:
+                 self.logger.debug(f"Received {len(data)} bytes from {address}")
+                 # Call listener if registered
+                 for listener in self.data_listeners:
+-                    listener(data)
++                    listener(data, client_socket)
+                     
+             except Exception as e:
+                 self.logger.error(f"Error handling client {address}: {e}")
 diff --git a/python/mitm.py b/python/mitm.py
 index 798c284..6ca23ee 100644
 --- a/python/mitm.py

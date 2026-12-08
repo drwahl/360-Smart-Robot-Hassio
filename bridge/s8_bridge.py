@@ -760,6 +760,59 @@ def schedule_view(data=None):
             'entries': [dict(ss.describe(i, e), id=ids[i]) for i, e in enumerate(value)]}
 
 
+# A pause can arrive before its app/HA command on the proxy stream. Defer inference
+# briefly, then inspect the recorded commands; never treat a plain pause as proof of a fault.
+PAUSE_GRACE_SECONDS = 20
+PAUSE_COMMAND_SECONDS = 300
+PAUSE_ALERT_CODE = -4
+PAUSE_PENDING = [0]
+
+
+def _pause_explained(since, until):
+    # A pause from the previous run must not excuse a new cleaning incident.
+    start = STATE.db.execute(
+        "SELECT MAX(at) FROM events WHERE kind='mode' AND summary LIKE '% -> sweep%' AND at <= ?",
+        (since,)).fetchone()[0]
+    lower = start if start is not None else since - PAUSE_COMMAND_SECONDS
+    for source, summary, detail in STATE.db.execute(
+            "SELECT source,summary,detail FROM events WHERE kind='command' AND at BETWEEN ? AND ?",
+            (lower, until)):
+        if source == 'ha' and (summary.startswith('action pause') or
+                               summary.startswith('auto-wake (start_pause)')):
+            return True
+        if source == 'cloud' and summary == 'app/cloud sent 21017':
+            try:
+                if json.loads(detail or '{}').get('cmd') == 'pause':
+                    return True
+            except (ValueError, AttributeError):
+                pass
+    return False
+
+
+def _finish_unexplained_pause(token, at):
+    with LOCK:
+        if token != PAUSE_PENDING[0] or STATE.get_state('status').get('mode') != 'pause':
+            return
+        PAUSE_PENDING[0] += 1  # resolve this incident only once
+        if _pause_explained(at, time.time()):
+            return
+        # Faults may be reported in a separate push before or after the mode switch.
+        if any((a['source'] == 'errorState' or
+                (a['source'] == 'notice' and a['category'] not in ('other', 'battery')))
+               and a['raised_at'] >= at - PAUSE_COMMAND_SECONDS for a in STATE.alert_history(30)):
+            return
+        alert = STATE._raise('inferred', PAUSE_ALERT_CODE, {'mode': 'pause', 'previous_mode': 'sweep'})
+        if alert:
+            alert['message'] = 'Cleaning stopped unexpectedly and the robot paused. Check whether it is stuck.'
+            alert['category'] = 'stuck'
+            STATE.db.execute('UPDATE alerts SET message=?, category=?, cleared_at=? WHERE id=?',
+                             (alert['message'], alert['category'], alert['raised_at'], alert['id']))
+            STATE.db.commit()
+            STATE.log_event('alert', alert['message'], source='robot',
+                            detail={'code': alert['code'], 'src': alert['source']})
+            publish_alert(alert)
+
+
 # Long-poll subscribers (Home Assistant) waiting for new alerts.
 ALERT_COND = threading.Condition()
 ALERT_SEQ = [0]
@@ -797,6 +850,16 @@ def _ingest_locked(msg):
     if info == 20001 and isinstance(data.get('data'),dict):
         st = data['data']
         old = STATE.get_state('status')
+        if old.get('mode') != st.get('mode') or any(
+                str(c).lstrip('-').isdigit() and int(c) != 0 for c in st.get('errorState') or []):
+            PAUSE_PENDING[0] += 1  # cancel only on a new mode or a reported fault
+        if old.get('mode') == 'sweep' and st.get('mode') == 'pause' and not any(
+                str(c).lstrip('-').isdigit() and int(c) != 0
+                for c in (old.get('errorState') or []) + (st.get('errorState') or [])):
+            timer = threading.Timer(PAUSE_GRACE_SECONDS, _finish_unexplained_pause,
+                                    args=(PAUSE_PENDING[0], time.time()))
+            timer.daemon = True
+            timer.start()
         if (old.get('mode'), old.get('subMode')) != (st.get('mode'), st.get('subMode')):
             STATE.log_event('mode', f"{old.get('mode')} -> {st.get('mode')}"
                             + (f" ({st.get('subMode')})" if st.get('subMode') not in (None, 'null') else ''),

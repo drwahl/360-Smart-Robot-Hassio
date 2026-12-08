@@ -4,8 +4,10 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TMP = tempfile.mkdtemp()
 os.environ['S8_STATE'] = os.path.join(TMP, 'state.db')
@@ -65,6 +67,117 @@ def reset_bridge():
     put_mapped_story(NEW)
     b.STATE.db.execute("DELETE FROM state WHERE key IN ('active_map_seen','map_switch_expected')"); b.STATE.db.commit()
     b.STATE.current.pop('active_map_seen', None); b.STATE.current.pop('map_switch_expected', None)
+
+
+class PauseFallbackTests(unittest.TestCase):
+    def setUp(self):
+        b.PAUSE_PENDING[0] += 1
+        for table in ('events', 'alerts'):
+            b.STATE.db.execute(f'DELETE FROM {table}')
+        b.STATE.db.commit()
+        b.STATE.current.pop('active_map_seen', None)
+        b.STATE.db.execute("DELETE FROM state WHERE key='active_map_seen'")
+        b.STATE.db.commit()
+        b.STATE.update_status({'mode': 'sweep', 'cleanId': NEW, 'pos': [100, 100], 'errorState': [0]})
+        self.seq = b.ALERT_SEQ[0]
+
+    def status(self, mode='pause', errors=None):
+        b.ingest({'data': {'infoType': 20001, 'data': {'mode': mode, 'cleanId': NEW,
+                  'pos': [100, 100], 'errorState': [0] if errors is None else errors}}})
+
+    def alerts(self):
+        return [a for seq, a in b.ALERT_LOG if seq > self.seq and a['source'] == 'inferred' and
+                a['code'] == b.PAUSE_ALERT_CODE]
+
+    def test_unexplained_pause_alerts_once_after_grace_and_repeated_pushes(self):
+        with patch.object(b.threading, 'Timer') as timer:
+            self.status()
+            callback = timer.call_args.args[1]
+            token, at = timer.call_args.kwargs['args']
+            self.status()  # duplicate status does not invalidate pending inference
+            self.assertFalse(self.alerts())
+            callback(token, at)
+            callback(token, at)
+        alerts = self.alerts()
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual((alerts[0]['source'], alerts[0]['category']), ('inferred', 'stuck'))
+        self.assertIn('Check whether it is stuck', alerts[0]['message'])
+        self.assertEqual(b.STATE.active_alerts(), [])  # one-shot, not a permanent problem
+
+    def test_expected_pause_commands_before_and_after_transition(self):
+        cases = (('ha', 'action pause', None, False),
+                 ('cloud', 'app/cloud sent 21017', {'cmd': 'pause'}, False),
+                 ('ha', 'action pause', None, True),
+                 ('cloud', 'app/cloud sent 21017', {'cmd': 'pause'}, True))
+        for source, summary, detail, late in cases:
+            with self.subTest(source=source, late=late):
+                self.setUp()
+                if not late:
+                    b.STATE.log_event('command', summary, source=source, detail=detail)
+                with patch.object(b.threading, 'Timer') as timer:
+                    self.status()
+                    if late:
+                        b.STATE.log_event('command', summary, source=source, detail=detail)
+                    callback = timer.call_args.args[1]
+                    callback(*timer.call_args.kwargs['args'])
+                self.assertFalse(self.alerts())
+
+    def test_cloud_pause_ingest_and_previous_run_command(self):
+        with patch.object(b.threading, 'Timer') as timer:
+            b.ingest({'origin': 'server', 'data': {'infoType': 21017, 'data': {'cmd': 'pause'}}})
+            self.status()
+            callback = timer.call_args.args[1]
+            callback(*timer.call_args.kwargs['args'])
+            self.assertFalse(self.alerts())
+            self.setUp()
+            b.STATE.log_event('command', 'action pause', source='ha', at=time.time() - 10)
+            b.STATE.log_event('mode', 'idle -> sweep', source='robot', at=time.time() - 5)
+            self.status()
+            callback(*timer.call_args.kwargs['args'])
+            self.assertEqual(len(self.alerts()), 1)
+
+    def test_delayed_legitimate_pause_since_cleaning_started(self):
+        with patch.object(b.threading, 'Timer') as timer:
+            b.STATE.log_event('mode', 'idle -> sweep', source='robot', at=time.time() - 1200)
+            b.STATE.log_event('command', 'action pause', source='ha', at=time.time() - 900)
+            self.status()
+            timer.call_args.args[1](*timer.call_args.kwargs['args'])
+            self.assertFalse(self.alerts())
+
+    def test_delayed_command_and_unrelated_cloud_command(self):
+        with patch.object(b.threading, 'Timer') as timer:
+            b.STATE.log_event('command', 'action pause', source='ha',
+                              at=time.time() - b.PAUSE_COMMAND_SECONDS - 2)
+            b.ingest({'origin': 'server', 'data': {'infoType': 21017, 'data': {'cmd': 'resume'}}})
+            self.status()
+            timer.call_args.args[1](*timer.call_args.kwargs['args'])
+            self.assertEqual(len(self.alerts()), 1)
+
+    def test_fault_or_other_mode_does_not_create_fallback(self):
+        with patch.object(b.threading, 'Timer') as timer:
+            self.status(errors=[-2605])
+            self.assertFalse(timer.called)
+            self.status('sweep', errors=[-2605])
+            self.status(errors=[0])  # fault just cleared; still no fallback
+            self.assertFalse(timer.called)
+            b.STATE.update_status({'mode': 'idle', 'errorState': [0]})
+            self.status()
+            self.assertFalse(timer.called)
+
+    def test_late_fault_and_mode_change_cancel_pending(self):
+        with patch.object(b.threading, 'Timer') as timer:
+            self.status()
+            callback = timer.call_args.args[1]
+            args = timer.call_args.kwargs['args']
+            self.status(errors=[-2605])
+            callback(*args)
+            self.assertFalse(self.alerts())
+            self.status('sweep')
+            self.status()
+            args = timer.call_args.kwargs['args']
+            self.status('idle')
+            callback(*args)
+            self.assertFalse(self.alerts())
 
 
 class BridgeTests(FakeProxyMixin, unittest.TestCase):
